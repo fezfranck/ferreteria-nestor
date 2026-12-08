@@ -53,8 +53,8 @@ export default function Empresas() {
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {[
-              { icon: "💳", title: "Cuenta Corriente", desc: "Gestión simplificada de pagos con plazos de 30, 60 y 90 días. Integrado con DUX para control automático de deuda." },
-              { icon: "📊", title: "Precios Diferenciados", desc: "Listas de precios exclusivas según volumen de compra. Actualizadas en tiempo real desde nuestro sistema DUX ERP." },
+              { icon: "💳", title: "Cuenta Corriente", desc: "Gestión simplificada de pagos con plazos de 30, 60 y 90 días y control automático de cuenta." },
+              { icon: "📊", title: "Precios Diferenciados", desc: "Listas de precios exclusivas según volumen de compra, siempre actualizadas." },
               { icon: "🚚", title: "Envío Prioritario", desc: "Entrega en obra o depósito con seguimiento en tiempo real. Flota propia para la región." },
               { icon: "🤝", title: "Asesor Dedicado", desc: "Un asesor comercial asignado a tu cuenta para consultas técnicas, presupuestos y pedidos especiales." },
               { icon: "📋", title: "Pedidos por Licitación", desc: "Participamos en licitaciones privadas y públicas. Documentación completa: factura A, remito y certificados." },

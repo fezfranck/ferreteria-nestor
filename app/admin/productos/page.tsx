@@ -1,14 +1,16 @@
 "use client";
-import { useEffect, useState, useMemo } from "react";
+import { useCallback, useEffect, useState, useMemo } from "react";
 import Link from "next/link";
 import { supabase } from "../../lib/supabase";
+import { suscribirTablaRealtime } from "../../lib/realtimeManager";
 import { useAuth } from "../../context/AuthContext";
+import { useCategorias } from "../../context/CategoriasContext";
 import {
   Categoria,
-  CATEGORIAS_DEFAULT,
-  obtenerCategorias,
   crearCategoria,
+  editarCategoria,
   eliminarCategoria,
+  iconoCategoria,
 } from "../../lib/categorias";
 
 interface Producto {
@@ -21,6 +23,7 @@ interface Producto {
   icono: string;
   imagen_url: string | null;
   badge: string | null;
+  en_oferta?: boolean;
   activo: boolean;
   categoria_id: number;
 }
@@ -37,6 +40,7 @@ const vacío = {
   icono: "📦",
   imagen_url: null as string | null,
   badge: "",
+  en_oferta: false,
   activo: true,
   categoria_id: 1,
 };
@@ -47,12 +51,15 @@ export default function AdminProductos() {
 
   // Productos y Categorías
   const [productos, setProductos] = useState<Producto[]>([]);
-  const [categorias, setCategorias] = useState<Categoria[]>(CATEGORIAS_DEFAULT);
+  const { categorias, refreshCategorias } = useCategorias();
   const [loading, setLoading] = useState(true);
+  const [errorCarga, setErrorCarga] = useState<string | null>(null);
 
-  // Filtros
+  // Filtros y paginación
   const [busqueda, setBusqueda] = useState("");
-  const [categoriaFiltro, setCategoriaFiltro] = useState<number | "todas">("todas");
+  const [categoriaFiltro, setCategoriaFiltro] = useState<number | "todas" | "ofertas">("todas");
+  const [pagina, setPagina] = useState(0);
+  const PAGE_SIZE_ADMIN = 25;
 
   // Selección Masiva
   const [seleccionados, setSeleccionados] = useState<number[]>([]);
@@ -61,6 +68,8 @@ export default function AdminProductos() {
   const [modalOpen, setModalOpen] = useState(false);
   const [modalPreciosOpen, setModalPreciosOpen] = useState(false);
   const [modalEliminarMasivoOpen, setModalEliminarMasivoOpen] = useState(false);
+  const [modalOfertaMasiva, setModalOfertaMasiva] = useState<{ open: boolean; enOferta: boolean } | null>(null);
+  const [aplicandoOfertas, setAplicandoOfertas] = useState(false);
   const [modalCategoriasOpen, setModalCategoriasOpen] = useState(false);
 
   // Estado del Formulario de Producto Individual
@@ -81,40 +90,121 @@ export default function AdminProductos() {
   // Estado de Eliminación Masiva
   const [eliminandoMasivo, setEliminandoMasivo] = useState(false);
 
-  // Estado de Creación de Categorías
+  // Estado de Creación / Edición de Categorías
+  const [editandoCategoria, setEditandoCategoria] = useState<Categoria | null>(null);
   const [nuevoNombreCategoria, setNuevoNombreCategoria] = useState("");
   const [nuevoEmojiCategoria, setNuevoEmojiCategoria] = useState("📦");
   const [guardandoCategoria, setGuardandoCategoria] = useState(false);
   const [errorCategoria, setErrorCategoria] = useState("");
 
-  // Notificaciones
+  // Notificaciones y exportación
   const [mensaje, setMensaje] = useState("");
+  const [exportandoCsv, setExportandoCsv] = useState(false);
 
-  useEffect(() => {
-    cargarDatos();
+  const fetchProductos = useCallback(async () => {
+    try {
+      const acumulados: Producto[] = [];
+      const lote = 1000;
+      let desde = 0;
+
+      while (true) {
+        const { data, error } = await supabase
+          .from("productos")
+          .select("id, nombre, marca, sku, precio, stock, icono, imagen_url, badge, en_oferta, activo, categoria_id")
+          .order("id")
+          .range(desde, desde + lote - 1);
+
+        if (error) {
+          setErrorCarga(error.message || "Error al cargar productos");
+          return;
+        }
+        if (!data || data.length === 0) break;
+        acumulados.push(...(data as Producto[]));
+        if (data.length < lote) break;
+        desde += lote;
+      }
+
+      setProductos(acumulados);
+      setErrorCarga(null);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Error de conexión";
+      setErrorCarga(msg);
+    }
   }, []);
 
-  async function cargarDatos() {
-    setLoading(true);
+  const fetchCategorias = useCallback(async () => {
+    await refreshCategorias();
+  }, [refreshCategorias]);
+
+  const cargarDatos = useCallback(async () => {
     await Promise.all([fetchProductos(), fetchCategorias()]);
     setLoading(false);
-  }
+  }, [fetchProductos, fetchCategorias]);
 
-  async function fetchProductos() {
-    const { data, error } = await supabase.from("productos").select("*").order("id");
-    if (!error && data) {
-      setProductos(data);
-    }
-  }
+  useEffect(() => {
+    const t = setTimeout(() => {
+      void cargarDatos();
+    }, 0);
+    return () => clearTimeout(t);
+  }, [cargarDatos]);
 
-  async function fetchCategorias() {
-    const cats = await obtenerCategorias();
-    setCategorias(cats);
-  }
+  useEffect(() => {
+    return suscribirTablaRealtime("productos", () => {
+      void fetchProductos();
+    });
+  }, [fetchProductos]);
 
   function mostrarNotificacion(texto: string) {
     setMensaje(texto);
     setTimeout(() => setMensaje(""), 5000);
+  }
+
+  async function exportarProductosCSV() {
+    if (!puedeGestionarMasivo || exportandoCsv) return;
+    setExportandoCsv(true);
+
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (!token) {
+        mostrarNotificacion("❌ Tu sesión expiró. Volvé a iniciar sesión para exportar.");
+        return;
+      }
+
+      const res = await fetch("/api/admin/productos/exportar", {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => null);
+        mostrarNotificacion(`❌ No se pudo exportar: ${errJson?.error || res.statusText}`);
+        return;
+      }
+
+      const blob = await res.blob();
+      const disposition = res.headers.get("content-disposition") || "";
+      const matchNombre = disposition.match(/filename="([^"]+)"/);
+      const nombreArchivo = matchNombre?.[1] || `productos_${new Date().toISOString().slice(0, 10)}.csv`;
+
+      const url = URL.createObjectURL(blob);
+      const enlace = document.createElement("a");
+      enlace.href = url;
+      enlace.download = nombreArchivo;
+      document.body.appendChild(enlace);
+      enlace.click();
+      document.body.removeChild(enlace);
+      URL.revokeObjectURL(url);
+
+      mostrarNotificacion("✅ Catálogo completo exportado en CSV correctamente.");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Error de red";
+      mostrarNotificacion(`❌ Error al exportar CSV: ${msg}`);
+    } finally {
+      setExportandoCsv(false);
+    }
   }
 
   // -----------------------------------------------------------------
@@ -128,11 +218,22 @@ export default function AdminProductos() {
         p.marca.toLowerCase().includes(busqueda.toLowerCase());
 
       const coincideCategoria =
-        categoriaFiltro === "todas" || p.categoria_id === categoriaFiltro;
+        categoriaFiltro === "todas"
+          ? true
+          : categoriaFiltro === "ofertas"
+          ? Boolean(p.en_oferta) || p.badge === "Oferta"
+          : p.categoria_id === categoriaFiltro;
 
       return coincideBusqueda && coincideCategoria;
     });
   }, [productos, busqueda, categoriaFiltro]);
+
+  const totalPaginas = Math.max(1, Math.ceil(filtrados.length / PAGE_SIZE_ADMIN));
+  const paginaSegura = Math.min(pagina, totalPaginas - 1);
+  const filtradosPaginados = useMemo(() => {
+    const inicio = paginaSegura * PAGE_SIZE_ADMIN;
+    return filtrados.slice(inicio, inicio + PAGE_SIZE_ADMIN);
+  }, [filtrados, paginaSegura]);
 
   const todosSeleccionados =
     filtrados.length > 0 && filtrados.every((p) => seleccionados.includes(p.id));
@@ -160,6 +261,56 @@ export default function AdminProductos() {
 
   function deseleccionarTodos() {
     setSeleccionados([]);
+  }
+
+  // -----------------------------------------------------------------
+  // ACCIONES MASIVAS: OFERTAS
+  // -----------------------------------------------------------------
+  async function confirmarOfertaMasiva() {
+    if (!modalOfertaMasiva || seleccionados.length === 0) return;
+    setAplicandoOfertas(true);
+
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (!token) {
+        mostrarNotificacion("❌ Tu sesión expiró. Volvé a iniciar sesión.");
+        return;
+      }
+
+      const res = await fetch("/api/admin/productos/ofertas", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          ids: seleccionados,
+          en_oferta: modalOfertaMasiva.enOferta,
+        }),
+      });
+
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        mostrarNotificacion(`❌ No se pudo actualizar ofertas: ${json?.error || res.statusText}`);
+        return;
+      }
+
+      const cantidad = json?.actualizados ?? seleccionados.length;
+      mostrarNotificacion(
+        modalOfertaMasiva.enOferta
+          ? `✅ Se pusieron ${cantidad} producto(s) en oferta (conservando su categoría original).`
+          : `✅ Se quitaron ${cantidad} producto(s) de oferta.`
+      );
+      setSeleccionados([]);
+      setModalOfertaMasiva(null);
+      await fetchProductos();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Error inesperado";
+      mostrarNotificacion(`❌ Error al actualizar ofertas: ${msg}`);
+    } finally {
+      setAplicandoOfertas(false);
+    }
   }
 
   // -----------------------------------------------------------------
@@ -289,7 +440,21 @@ export default function AdminProductos() {
   // -----------------------------------------------------------------
   // GESTIÓN DE CATEGORÍAS
   // -----------------------------------------------------------------
-  async function handleCrearCategoria() {
+  function iniciarEdicionCategoria(cat: Categoria) {
+    setEditandoCategoria(cat);
+    setNuevoNombreCategoria(cat.nombre);
+    setNuevoEmojiCategoria(iconoCategoria(cat.emoji));
+    setErrorCategoria("");
+  }
+
+  function cancelarEdicionCategoria() {
+    setEditandoCategoria(null);
+    setNuevoNombreCategoria("");
+    setNuevoEmojiCategoria("📦");
+    setErrorCategoria("");
+  }
+
+  async function handleGuardarCategoria() {
     if (!nuevoNombreCategoria.trim()) {
       setErrorCategoria("El nombre de la categoría es obligatorio.");
       return;
@@ -297,14 +462,21 @@ export default function AdminProductos() {
     setGuardandoCategoria(true);
     setErrorCategoria("");
 
-    const res = await crearCategoria(nuevoNombreCategoria, nuevoEmojiCategoria);
+    const res = editandoCategoria
+      ? await editarCategoria(editandoCategoria.id, nuevoNombreCategoria, nuevoEmojiCategoria)
+      : await crearCategoria(nuevoNombreCategoria, nuevoEmojiCategoria);
+
     if (!res.success) {
-      setErrorCategoria(res.error || "Error al crear categoría.");
+      setErrorCategoria(res.error || "Error al guardar categoría.");
     } else {
-      setNuevoNombreCategoria("");
-      setNuevoEmojiCategoria("📦");
+      const fueEdicion = Boolean(editandoCategoria);
+      cancelarEdicionCategoria();
       await fetchCategorias();
-      mostrarNotificacion(`✅ Categoría "${res.categoria?.nombre}" creada correctamente.`);
+      mostrarNotificacion(
+        fueEdicion
+          ? `✅ Categoría "${res.categoria?.nombre}" actualizada correctamente.`
+          : `✅ Categoría "${res.categoria?.nombre}" creada correctamente.`
+      );
     }
     setGuardandoCategoria(false);
   }
@@ -314,8 +486,11 @@ export default function AdminProductos() {
 
     const res = await eliminarCategoria(cat.id);
     if (!res.success) {
-      alert(res.error || "No se pudo eliminar la categoría.");
+      setErrorCategoria(res.error || "No se pudo eliminar la categoría.");
     } else {
+      if (editandoCategoria?.id === cat.id) {
+        cancelarEdicionCategoria();
+      }
       mostrarNotificacion(`✅ Categoría "${cat.nombre}" eliminada.`);
       await fetchCategorias();
     }
@@ -345,6 +520,7 @@ export default function AdminProductos() {
       icono: p.icono,
       imagen_url: p.imagen_url,
       badge: p.badge || "",
+      en_oferta: Boolean(p.en_oferta),
       activo: p.activo,
       categoria_id: p.categoria_id,
     });
@@ -480,6 +656,18 @@ export default function AdminProductos() {
               >
                 <span>💲</span> Precios (%)
               </button>
+
+              {/* Botón Exportar CSV */}
+              <button
+                type="button"
+                onClick={exportarProductosCSV}
+                disabled={exportandoCsv}
+                className="px-3.5 py-2 rounded-xl font-bold text-xs sm:text-sm transition-all border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50 flex items-center gap-1.5 shadow-xs cursor-pointer"
+                title="Exportar todo el catálogo a CSV compatible con Excel"
+              >
+                <span>{exportandoCsv ? "⏳" : "📤"}</span>
+                {exportandoCsv ? "Exportando..." : "Exportar CSV"}
+              </button>
             </>
           )}
 
@@ -511,7 +699,10 @@ export default function AdminProductos() {
             type="text"
             placeholder="Buscar por nombre, SKU o marca..."
             value={busqueda}
-            onChange={(e) => setBusqueda(e.target.value)}
+            onChange={(e) => {
+              setBusqueda(e.target.value);
+              setPagina(0);
+            }}
             className="flex-1 px-4 py-2.5 text-sm outline-none bg-transparent"
           />
           <span className="px-4 flex items-center" style={{ color: "#1B87C8" }}>
@@ -523,15 +714,22 @@ export default function AdminProductos() {
         <div className="flex items-center gap-2 sm:w-64">
           <select
             value={categoriaFiltro}
-            onChange={(e) =>
-              setCategoriaFiltro(e.target.value === "todas" ? "todas" : Number(e.target.value))
-            }
+            onChange={(e) => {
+              const val = e.target.value;
+              setCategoriaFiltro(
+                val === "todas" || val === "ofertas" ? val : Number(val)
+              );
+              setPagina(0);
+            }}
             className="w-full px-3 py-2 text-sm rounded-xl font-semibold outline-none bg-white border border-black/10 text-gray-700 shadow-xs"
           >
             <option value="todas">Todas las categorías ({productos.length})</option>
+            <option value="ofertas">
+              🔥 En oferta ({productos.filter((p) => p.en_oferta || p.badge === "Oferta").length})
+            </option>
             {categorias.map((cat) => (
               <option key={cat.id} value={cat.id}>
-                {cat.emoji || "📦"} {cat.nombre}
+                {iconoCategoria(cat.emoji)} {cat.nombre}
               </option>
             ))}
           </select>
@@ -561,11 +759,27 @@ export default function AdminProductos() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setModalOfertaMasiva({ open: true, enOferta: true })}
+              className="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 transition-all flex items-center gap-1.5 cursor-pointer"
+            >
+              <span>🔥</span> Poner en oferta
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setModalOfertaMasiva({ open: true, enOferta: false })}
+              className="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-slate-50 text-slate-700 border border-slate-300 hover:bg-slate-100 transition-all flex items-center gap-1.5 cursor-pointer"
+            >
+              <span>✖️</span> Quitar de oferta
+            </button>
+
             <button
               type="button"
               onClick={() => abrirModalPrecios("seleccionados")}
-              className="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100 transition-all flex items-center gap-1.5"
+              className="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100 transition-all flex items-center gap-1.5 cursor-pointer"
             >
               <span>📈</span> Ajustar Precios (%)
             </button>
@@ -573,7 +787,7 @@ export default function AdminProductos() {
             <button
               type="button"
               onClick={() => setModalEliminarMasivoOpen(true)}
-              className="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-red-50 text-red-700 border border-red-300 hover:bg-red-100 transition-all flex items-center gap-1.5"
+              className="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-red-50 text-red-700 border border-red-300 hover:bg-red-100 transition-all flex items-center gap-1.5 cursor-pointer"
             >
               <span>🗑️</span> Eliminar seleccionados
             </button>
@@ -630,6 +844,24 @@ export default function AdminProductos() {
                     </div>
                   </td>
                 </tr>
+              ) : errorCarga ? (
+                <tr>
+                  <td
+                    colSpan={puedeGestionarMasivo ? 8 : 7}
+                    className="px-5 py-10 text-center"
+                  >
+                    <p className="text-sm text-red-600 font-semibold mb-3">
+                      ❌ No se pudieron cargar los productos: {errorCarga}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={cargarDatos}
+                      className="px-4 py-2 rounded-xl text-xs font-bold bg-red-600 text-white hover:bg-red-700 cursor-pointer"
+                    >
+                      Reintentar
+                    </button>
+                  </td>
+                </tr>
               ) : filtrados.length === 0 ? (
                 <tr>
                   <td
@@ -641,7 +873,7 @@ export default function AdminProductos() {
                   </td>
                 </tr>
               ) : (
-                filtrados.map((p) => {
+                filtradosPaginados.map((p) => {
                   const estaSeleccionado = seleccionados.includes(p.id);
                   const categoriaObj = categorias.find((c) => c.id === p.categoria_id);
 
@@ -672,6 +904,8 @@ export default function AdminProductos() {
                             <img
                               src={p.imagen_url}
                               alt={p.nombre}
+                              loading="lazy"
+                              decoding="async"
                               className="w-10 h-10 object-cover rounded-lg border border-black/5 flex-shrink-0"
                             />
                           ) : (
@@ -680,8 +914,15 @@ export default function AdminProductos() {
                             </span>
                           )}
                           <div className="min-w-0">
-                            <div className="font-semibold text-gray-900 truncate max-w-xs sm:max-w-md">
-                              {p.nombre}
+                            <div className="flex items-center gap-2">
+                              <span className="font-semibold text-gray-900 truncate max-w-xs sm:max-w-md">
+                                {p.nombre}
+                              </span>
+                              {(p.en_oferta || p.badge === "Oferta") && (
+                                <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-emerald-100 text-emerald-800 border border-emerald-200 flex-shrink-0">
+                                  🔥 Oferta
+                                </span>
+                              )}
                             </div>
                             <div className="text-xs" style={{ color: "#888" }}>
                               {p.marca || "Sin marca"}
@@ -693,7 +934,7 @@ export default function AdminProductos() {
                       {/* CATEGORÍA */}
                       <td className="px-4 py-3">
                         <span className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-full bg-gray-100 text-gray-700 font-semibold">
-                          <span>{categoriaObj?.emoji || "📦"}</span>
+                          <span>{iconoCategoria(categoriaObj?.emoji)}</span>
                           <span>{categoriaObj?.nombre || "Sin cat."}</span>
                         </span>
                       </td>
@@ -759,6 +1000,41 @@ export default function AdminProductos() {
             </tbody>
           </table>
         </div>
+
+        {/* PAGINACIÓN DE TABLA ADMIN */}
+        {!loading && !errorCarga && filtrados.length > PAGE_SIZE_ADMIN && (
+          <div className="px-4 py-3 border-t border-black/8 bg-[#FAFCFE] flex flex-wrap items-center justify-between gap-3 text-xs text-gray-600">
+            <span>
+              Mostrando{" "}
+              <strong>
+                {paginaSegura * PAGE_SIZE_ADMIN + 1}–
+                {Math.min((paginaSegura + 1) * PAGE_SIZE_ADMIN, filtrados.length)}
+              </strong>{" "}
+              de <strong>{filtrados.length}</strong> productos
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={paginaSegura === 0}
+                onClick={() => setPagina((p) => Math.max(0, p - 1))}
+                className="px-3 py-1.5 rounded-lg font-semibold border border-black/10 bg-white hover:bg-gray-50 disabled:opacity-40 cursor-pointer"
+              >
+                ← Anterior
+              </button>
+              <span className="font-semibold">
+                Página {paginaSegura + 1} / {totalPaginas}
+              </span>
+              <button
+                type="button"
+                disabled={paginaSegura + 1 >= totalPaginas}
+                onClick={() => setPagina((p) => Math.min(totalPaginas - 1, p + 1))}
+                className="px-3 py-1.5 rounded-lg font-semibold border border-black/10 bg-white hover:bg-gray-50 disabled:opacity-40 cursor-pointer"
+              >
+                Siguiente →
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* ============================================================= */}
@@ -855,7 +1131,7 @@ export default function AdminProductos() {
                     >
                       {categorias.map((c) => (
                         <option key={c.id} value={c.id}>
-                          {c.emoji || "📦"} {c.nombre} (
+                          {iconoCategoria(c.emoji)} {c.nombre} (
                           {productos.filter((p) => p.categoria_id === c.id).length} productos)
                         </option>
                       ))}
@@ -1086,6 +1362,80 @@ export default function AdminProductos() {
       )}
 
       {/* ============================================================= */}
+      {/* MODAL 2B: CONFIRMACIÓN DE OFERTAS MASIVAS                     */}
+      {/* ============================================================= */}
+      {modalOfertaMasiva?.open && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center px-4"
+          style={{ background: "rgba(0,0,0,0.55)" }}
+        >
+          <div className="bg-white rounded-2xl w-full max-w-md p-6 shadow-2xl border border-amber-200">
+            <div className="text-center">
+              <span className="text-4xl mb-2 inline-block">
+                {modalOfertaMasiva.enOferta ? "🔥" : "🏷️"}
+              </span>
+              <h3
+                className="font-black uppercase text-2xl text-gray-900"
+                style={{ fontFamily: "'Barlow Condensed', sans-serif" }}
+              >
+                {modalOfertaMasiva.enOferta
+                  ? `Poner ${seleccionados.length} producto(s) en oferta`
+                  : `Quitar ${seleccionados.length} producto(s) de oferta`}
+              </h3>
+              <p className="text-xs text-gray-600 mt-2 mb-4">
+                {modalOfertaMasiva.enOferta
+                  ? "Los productos seleccionados aparecerán en la sección Ofertas y conservarán su categoría original."
+                  : "Los productos seleccionados dejarán de aparecer en la sección Ofertas, manteniendo su categoría original."}
+              </p>
+
+              <div className="p-3 bg-amber-50/60 rounded-xl border border-amber-100 max-h-36 overflow-y-auto text-left text-xs space-y-1 mb-5">
+                {productos
+                  .filter((p) => seleccionados.includes(p.id))
+                  .slice(0, 5)
+                  .map((p) => (
+                    <div key={p.id} className="text-gray-800 truncate">
+                      • {p.nombre} ({p.sku})
+                    </div>
+                  ))}
+                {seleccionados.length > 5 && (
+                  <div className="text-gray-500 font-semibold pt-1">
+                    ... y {seleccionados.length - 5} productos más
+                  </div>
+                )}
+              </div>
+
+              <div className="flex gap-3">
+                <button
+                  type="button"
+                  onClick={() => setModalOfertaMasiva(null)}
+                  disabled={aplicandoOfertas}
+                  className="flex-1 py-2.5 rounded-xl font-bold text-sm border border-gray-300 text-gray-600 hover:bg-gray-50 transition-colors cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={confirmarOfertaMasiva}
+                  disabled={aplicandoOfertas}
+                  className={`flex-1 py-2.5 rounded-xl font-bold text-sm text-white transition-all shadow-md disabled:opacity-50 cursor-pointer ${
+                    modalOfertaMasiva.enOferta
+                      ? "bg-amber-600 hover:bg-amber-700"
+                      : "bg-slate-700 hover:bg-slate-800"
+                  }`}
+                >
+                  {aplicandoOfertas
+                    ? "Actualizando..."
+                    : modalOfertaMasiva.enOferta
+                    ? "Sí, poner en oferta"
+                    : "Sí, quitar de oferta"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================= */}
       {/* MODAL 3: GESTIÓN Y CREACIÓN DE CATEGORÍAS                     */}
       {/* ============================================================= */}
       {modalCategoriasOpen && (
@@ -1121,11 +1471,24 @@ export default function AdminProductos() {
             </div>
 
             <div className="p-6 space-y-6">
-              {/* Formulario para Crear Nueva Categoría */}
+              {/* Formulario para Crear o Editar Categoría */}
               <div className="p-4 rounded-xl bg-[#F0F7FD] border border-[#D6EAF8]">
-                <h4 className="font-bold text-sm text-[#1B87C8] mb-3">
-                  + Crear Nueva Categoría
-                </h4>
+                <div className="flex items-center justify-between mb-3">
+                  <h4 className="font-bold text-sm text-[#1B87C8]">
+                    {editandoCategoria
+                      ? `✏️ Editando: ${editandoCategoria.nombre}`
+                      : "+ Crear Nueva Categoría"}
+                  </h4>
+                  {editandoCategoria && (
+                    <button
+                      type="button"
+                      onClick={cancelarEdicionCategoria}
+                      className="text-xs font-semibold text-gray-500 hover:text-gray-800 underline cursor-pointer"
+                    >
+                      Cancelar edición
+                    </button>
+                  )}
+                </div>
 
                 {errorCategoria && (
                   <div className="p-2 mb-3 rounded text-xs bg-red-100 text-red-700 font-semibold">
@@ -1157,7 +1520,7 @@ export default function AdminProductos() {
                           key={em}
                           type="button"
                           onClick={() => setNuevoEmojiCategoria(em)}
-                          className={`w-8 h-8 rounded-lg text-base flex items-center justify-center transition-all ${
+                          className={`w-8 h-8 rounded-lg text-base flex items-center justify-center transition-all cursor-pointer ${
                             nuevoEmojiCategoria === em
                               ? "bg-white border-2 border-[#1B87C8] shadow-xs scale-105"
                               : "bg-white/80 border border-gray-200 hover:bg-white"
@@ -1171,12 +1534,16 @@ export default function AdminProductos() {
 
                   <button
                     type="button"
-                    onClick={handleCrearCategoria}
+                    onClick={handleGuardarCategoria}
                     disabled={guardandoCategoria || !nuevoNombreCategoria.trim()}
-                    className="w-full py-2.5 rounded-xl font-bold text-sm text-white transition-all shadow-xs hover:brightness-105 disabled:opacity-50"
+                    className="w-full py-2.5 rounded-xl font-bold text-sm text-white transition-all shadow-xs hover:brightness-105 disabled:opacity-50 cursor-pointer"
                     style={{ background: "#1B87C8" }}
                   >
-                    {guardandoCategoria ? "Guardando categoría..." : "Crear Categoría"}
+                    {guardandoCategoria
+                      ? "Guardando categoría..."
+                      : editandoCategoria
+                      ? "Guardar cambios"
+                      : "Crear Categoría"}
                   </button>
                 </div>
               </div>
@@ -1195,7 +1562,7 @@ export default function AdminProductos() {
                         className="px-4 py-2.5 flex items-center justify-between bg-white hover:bg-gray-50 text-sm"
                       >
                         <div className="flex items-center gap-2.5">
-                          <span className="text-xl">{cat.emoji || "📦"}</span>
+                          <span className="text-xl">{iconoCategoria(cat.emoji)}</span>
                           <div>
                             <span className="font-semibold text-gray-800">{cat.nombre}</span>
                             <span className="text-xs text-gray-400 ml-2 font-mono">
@@ -1210,8 +1577,16 @@ export default function AdminProductos() {
                           </span>
                           <button
                             type="button"
+                            onClick={() => iniciarEdicionCategoria(cat)}
+                            className="text-xs text-[#1B87C8] hover:underline font-semibold cursor-pointer"
+                            title="Editar nombre o ícono"
+                          >
+                            Editar
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => handleEliminarCategoria(cat)}
-                            className="text-xs text-red-500 hover:text-red-700 hover:underline"
+                            className="text-xs text-red-500 hover:text-red-700 hover:underline cursor-pointer"
                             title="Eliminar categoría si no tiene productos"
                           >
                             Eliminar
@@ -1371,7 +1746,7 @@ export default function AdminProductos() {
                   >
                     {categorias.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.emoji || "📦"} {c.nombre}
+                        {iconoCategoria(c.emoji)} {c.nombre}
                       </option>
                     ))}
                   </select>
@@ -1427,6 +1802,16 @@ export default function AdminProductos() {
                   </select>
                 </div>
               </div>
+
+              <label className="flex items-center gap-2.5 px-3 py-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs font-bold text-amber-900 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.en_oferta)}
+                  onChange={(e) => setForm((f) => ({ ...f, en_oferta: e.target.checked }))}
+                  className="w-4 h-4 accent-amber-600 cursor-pointer"
+                />
+                <span>🔥 Incluir en la sección Ofertas (conserva su categoría original)</span>
+              </label>
 
               <div className="flex gap-3 mt-2">
                 <button

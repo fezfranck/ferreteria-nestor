@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import Image from "next/image";
 import { useCart } from "../context/CartContext";
 import { useAuth } from "../context/AuthContext";
@@ -9,6 +10,7 @@ import CartDrawer from "./CartDrawer";
 import AccountDrawer from "./AccountDrawer";
 
 export default function Navbar() {
+  const router = useRouter();
   const { count } = useCart();
   const { user } = useAuth();
   const { config } = useConfig();
@@ -68,7 +70,7 @@ export default function Navbar() {
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   const term = e.currentTarget.value;
-                  window.location.href = `/productos?search=${encodeURIComponent(term)}`;
+                  router.push(`/productos?search=${encodeURIComponent(term)}`);
                 }
               }}
             />
@@ -78,7 +80,7 @@ export default function Navbar() {
               onClick={(e) => {
                 const input = e.currentTarget.previousElementSibling as HTMLInputElement;
                 if (input) {
-                  window.location.href = `/productos?search=${encodeURIComponent(input.value)}`;
+                  router.push(`/productos?search=${encodeURIComponent(input.value)}`);
                 }
               }}
               aria-label="Buscar"
@@ -180,7 +182,7 @@ export default function Navbar() {
               className="bg-transparent flex-1 px-4 py-2.5 text-sm outline-none min-w-0"
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
-                  window.location.href = `/productos?search=${encodeURIComponent(e.currentTarget.value)}`;
+                  router.push(`/productos?search=${encodeURIComponent(e.currentTarget.value)}`);
                   setBusquedaMobileOpen(false);
                 }
               }}
@@ -191,7 +193,7 @@ export default function Navbar() {
               onClick={(e) => {
                 const input = e.currentTarget.previousElementSibling as HTMLInputElement;
                 if (input && input.value.trim()) {
-                  window.location.href = `/productos?search=${encodeURIComponent(input.value)}`;
+                  router.push(`/productos?search=${encodeURIComponent(input.value)}`);
                   setBusquedaMobileOpen(false);
                 }
               }}
@@ -248,7 +250,7 @@ export default function Navbar() {
               className="bg-transparent flex-1 px-4 py-2 text-xs outline-none w-full min-w-0"
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
-                  window.location.href = `/productos?search=${encodeURIComponent(e.currentTarget.value)}`;
+                  router.push(`/productos?search=${encodeURIComponent(e.currentTarget.value)}`);
                   setMenuOpen(false);
                 }
               }}
@@ -259,7 +261,7 @@ export default function Navbar() {
               onClick={(e) => {
                 const input = e.currentTarget.previousElementSibling as HTMLInputElement;
                 if (input && input.value.trim()) {
-                  window.location.href = `/productos?search=${encodeURIComponent(input.value)}`;
+                  router.push(`/productos?search=${encodeURIComponent(input.value)}`);
                   setMenuOpen(false);
                 }
               }}

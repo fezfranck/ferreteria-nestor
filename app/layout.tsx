@@ -3,9 +3,11 @@ import { Barlow, Barlow_Condensed } from "next/font/google";
 import "./globals.css";
 import Navbar from "./components/Navbar";
 import Footer from "./components/Footer";
+import SocialFloatingBar from "./components/SocialFloatingBar";
 import { CartProvider } from "./context/CartContext";
 import { AuthProvider } from "./context/AuthContext";
 import { ConfigProvider } from "./context/ConfigContext";
+import { CategoriasProvider } from "./context/CategoriasContext";
 
 const barlow = Barlow({
   subsets: ["latin"],
@@ -36,11 +38,14 @@ export default function RootLayout({
       <body>
         <AuthProvider>
           <ConfigProvider>
-            <CartProvider>
-              <Navbar />
-              {children}
-              <Footer />
-            </CartProvider>
+            <CategoriasProvider>
+              <CartProvider>
+                <Navbar />
+                {children}
+                <SocialFloatingBar />
+                <Footer />
+              </CartProvider>
+            </CategoriasProvider>
           </ConfigProvider>
         </AuthProvider>
       </body>

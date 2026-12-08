@@ -1,11 +1,14 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useCart } from "./context/CartContext";
 import { supabase } from "./lib/supabase";
+import { suscribirTablaRealtime } from "./lib/realtimeManager";
 import Link from "next/link";
 import ProductDetailModal from "./components/ProductDetailModal";
 
 import { useConfig } from "./context/ConfigContext";
+import { useCategorias } from "./context/CategoriasContext";
+import { iconoCategoria } from "./lib/categorias";
 
 interface Producto {
   id: string;
@@ -16,32 +19,86 @@ interface Producto {
   icono: string;
   imagen_url: string | null;
   badge: string | null;
+  en_oferta?: boolean;
   stock: number;
   categoria_id?: number;
+}
+
+const PRODUCTO_PUBLIC_COLS =
+  "id, nombre, marca, sku, precio, icono, imagen_url, badge, en_oferta, stock, categoria_id";
+
+function esEnOferta(p: Producto): boolean {
+  return Boolean(p.en_oferta) || p.badge === "Oferta";
 }
 
 export default function Home() {
   const { addItem } = useCart();
   const { config } = useConfig();
+  const { categorias, loading: loadingCategorias } = useCategorias();
   const [productos, setProductos] = useState<Producto[]>([]);
+  const [productosOferta, setProductosOferta] = useState<Producto[]>([]);
   const [loading, setLoading] = useState(true);
-  const [categoriaActiva, setCategoriaActiva] = useState("all");
+  const [errorCarga, setErrorCarga] = useState<string | null>(null);
+  const [categoriaActiva, setCategoriaActiva] = useState<number | "all" | "ofertas">("all");
   const [productoSeleccionado, setProductoSeleccionado] = useState<Producto | null>(null);
 
   const descuento = config.descuento_porcentaje ?? 30;
 
-  useEffect(() => {
-    async function fetchProductos() {
-      const { data, error } = await supabase
+  const fetchProductos = useCallback(async () => {
+    try {
+      let queryDestacados = supabase
         .from("productos")
-        .select("*")
+        .select(PRODUCTO_PUBLIC_COLS)
         .eq("activo", true)
-        .order("id", { ascending: true });
-      if (!error) setProductos(data || []);
+        .order("id", { ascending: true })
+        .limit(8);
+
+      if (categoriaActiva === "ofertas") {
+        queryDestacados = queryDestacados.or("en_oferta.eq.true,badge.eq.Oferta");
+      } else if (typeof categoriaActiva === "number") {
+        queryDestacados = queryDestacados.eq("categoria_id", categoriaActiva);
+      }
+
+      const queryOfertas = supabase
+        .from("productos")
+        .select(PRODUCTO_PUBLIC_COLS)
+        .eq("activo", true)
+        .or("en_oferta.eq.true,badge.eq.Oferta")
+        .order("id", { ascending: true })
+        .limit(4);
+
+      const [resDest, resOfer] = await Promise.all([queryDestacados, queryOfertas]);
+
+      if (resDest.error) {
+        setErrorCarga(resDest.error.message || "Error al cargar productos");
+      } else {
+        setProductos((resDest.data || []) as Producto[]);
+        setErrorCarga(null);
+      }
+
+      if (!resOfer.error) {
+        setProductosOferta((resOfer.data || []) as Producto[]);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Error de conexión";
+      setErrorCarga(msg);
+    } finally {
       setLoading(false);
     }
-    fetchProductos();
-  }, []);
+  }, [categoriaActiva]);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      void fetchProductos();
+    }, 0);
+    return () => clearTimeout(t);
+  }, [fetchProductos]);
+
+  useEffect(() => {
+    return suscribirTablaRealtime("productos", () => {
+      fetchProductos();
+    });
+  }, [fetchProductos]);
 
   return (
     <main>
@@ -107,27 +164,43 @@ export default function Home() {
       {/* CATEGORÍAS */}
       <section className="border-b py-3 px-6 overflow-x-auto" style={{ background: "#F0F7FD", borderColor: "rgba(0,0,0,0.08)" }}>
         <div className="max-w-6xl mx-auto flex gap-2 whitespace-nowrap">
-          {[
-            { id: "all", label: "Todos" },
-            { id: "herramientas", label: "🔨 Herramientas" },
-            { id: "electricidad", label: "⚡ Electricidad" },
-            { id: "plomeria", label: "🚿 Plomería" },
-            { id: "pintura", label: "🎨 Pintura" },
-            { id: "fijacion", label: "🪛 Fijación" },
-            { id: "seguridad", label: "🦺 Seguridad" },
-          ].map((cat) => (
-            <button
-              key={cat.id}
-              onClick={() => setCategoriaActiva(cat.id)}
-              className={`font-semibold text-sm px-4 py-2 rounded-full border transition-all ${
-                categoriaActiva === cat.id
-                  ? "bg-primary text-white border-primary"
-                  : "bg-white text-mid border-black/10 hover:bg-light"
-              }`}
-            >
-              {cat.label}
-            </button>
-          ))}
+          <button
+            onClick={() => setCategoriaActiva("all")}
+            className={`font-semibold text-sm px-4 py-2 rounded-full border transition-all cursor-pointer ${
+              categoriaActiva === "all"
+                ? "bg-primary text-white border-primary"
+                : "bg-white text-mid border-black/10 hover:bg-light"
+            }`}
+          >
+            🔍 Todos
+          </button>
+          <button
+            onClick={() => setCategoriaActiva("ofertas")}
+            className={`font-semibold text-sm px-4 py-2 rounded-full border transition-all cursor-pointer ${
+              categoriaActiva === "ofertas"
+                ? "bg-emerald-600 text-white border-emerald-600"
+                : "bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100"
+            }`}
+          >
+            🔥 Ofertas
+          </button>
+          {loadingCategorias && categorias.length === 0 ? (
+            <span className="text-xs text-mid py-2 px-3">Cargando categorías...</span>
+          ) : (
+            categorias.map((cat) => (
+              <button
+                key={cat.id}
+                onClick={() => setCategoriaActiva(cat.id)}
+                className={`font-semibold text-sm px-4 py-2 rounded-full border transition-all cursor-pointer ${
+                  categoriaActiva === cat.id
+                    ? "bg-primary text-white border-primary"
+                    : "bg-white text-mid border-black/10 hover:bg-light"
+                }`}
+              >
+                {iconoCategoria(cat.emoji)} {cat.nombre}
+              </button>
+            ))
+          )}
         </div>
       </section>
 
@@ -139,11 +212,17 @@ export default function Home() {
               <h2 className="font-black uppercase text-4xl">
                 Productos <span className="text-primary">Destacados</span>
               </h2>
-              <p className="text-sm mt-1 text-mid">
-                Sincronizados en tiempo real con DUX ERP
-              </p>
             </div>
-            <Link href="/productos" className="text-sm font-semibold text-primary">
+            <Link
+              href={
+                categoriaActiva === "all"
+                  ? "/productos"
+                  : categoriaActiva === "ofertas"
+                  ? "/productos?ofertas=1"
+                  : `/productos?categoria=${categoriaActiva}`
+              }
+              className="text-sm font-semibold text-primary"
+            >
               Ver todos →
             </Link>
           </div>
@@ -156,67 +235,165 @@ export default function Home() {
             </div>
           )}
 
-          {!loading && (
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-5">
-              {productos.slice(0, 8).map((p) => (
-                <div
-                  key={p.id}
-                  onClick={() => setProductoSeleccionado(p)}
-                  className="bg-white rounded-xl overflow-hidden relative group cursor-pointer"
-                  style={{ border: "1.5px solid rgba(0,0,0,0.08)", transition: "all 0.2s" }}
-                  onMouseEnter={e => {
-                    (e.currentTarget as HTMLElement).style.borderColor = "#1B87C8";
-                    (e.currentTarget as HTMLElement).style.transform = "translateY(-4px)";
-                    (e.currentTarget as HTMLElement).style.boxShadow = "0 8px 32px rgba(27,135,200,0.15)";
-                  }}
-                  onMouseLeave={e => {
-                    (e.currentTarget as HTMLElement).style.borderColor = "rgba(0,0,0,0.08)";
-                    (e.currentTarget as HTMLElement).style.transform = "translateY(0)";
-                    (e.currentTarget as HTMLElement).style.boxShadow = "none";
-                  }}
-                >
-                  {p.badge && (
-                    <span
-                      className="absolute top-3 left-3 text-xs font-bold px-3 py-1 rounded z-10"
-                      style={
-                        p.badge === "Oferta"
-                          ? { background: "#16A34A", color: "white" }
-                          : { background: "#F5A623", color: "#1A1A1A" }
-                      }
-                    >
-                      {p.badge}
-                    </span>
-                  )}
-                  <div className="h-44 flex items-center justify-center bg-light overflow-hidden">
-                    {p.imagen_url ? (
-                      <img src={p.imagen_url} alt={p.nombre} className="w-full h-full object-cover" />
-                    ) : (
-                      <span className="text-6xl">{p.icono}</span>
-                    )}
-                  </div>
-                  <div className="p-4">
-                    <div className="text-xs font-semibold uppercase tracking-wide mb-1 text-primary">{p.marca}</div>
-                    <div className="font-semibold text-sm leading-snug mb-1 text-[#1A1A1A]">{p.nombre}</div>
-                    <div className="text-xs mb-3 text-gray-400">SKU: {p.sku}</div>
-                    <div className="font-black text-xl mb-3">
-                      ${p.precio.toLocaleString("es-AR")}
-                    </div>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        addItem({ id: p.sku, name: p.nombre, price: p.precio, brand: p.marca, icon: p.icono });
-                      }}
-                      className="w-full text-white text-sm font-semibold py-2 rounded bg-primary hover:bg-primary-dark transition-all cursor-pointer"
-                    >
-                      🛒 Agregar al carrito
-                    </button>
-                  </div>
-                </div>
-              ))}
+          {!loading && errorCarga && (
+            <div className="p-6 rounded-xl bg-red-50 border border-red-200 text-center mb-6">
+              <p className="text-sm font-semibold text-red-700 mb-3">
+                ❌ No pudimos cargar los productos: {errorCarga}
+              </p>
+              <button
+                type="button"
+                onClick={() => { setLoading(true); fetchProductos(); }}
+                className="px-5 py-2 rounded-full text-xs font-bold bg-red-600 text-white hover:bg-red-700 transition-colors cursor-pointer"
+              >
+                Reintentar
+              </button>
             </div>
           )}
+
+          {!loading && !errorCarga && (() => {
+            if (productos.length === 0) {
+              return (
+                <div className="text-center py-12 bg-light rounded-xl border border-black/5">
+                  <p className="text-mid font-medium mb-3">
+                    {categoriaActiva === "ofertas"
+                      ? "No hay productos en oferta en este momento."
+                      : "No hay productos destacados en esta categoría por el momento."}
+                  </p>
+                  <button
+                    onClick={() => setCategoriaActiva("all")}
+                    className="text-sm font-semibold px-5 py-2 rounded-full bg-primary text-white hover:bg-primary-dark transition-all cursor-pointer"
+                  >
+                    Ver todas las categorías
+                  </button>
+                </div>
+              );
+            }
+
+            return (
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-5">
+                {productos.map((p) => {
+                  const enOferta = esEnOferta(p);
+                  const textoBadge = enOferta ? "Oferta" : p.badge;
+                  return (
+                  <div
+                    key={p.id}
+                    onClick={() => setProductoSeleccionado(p)}
+                    className="bg-white rounded-xl overflow-hidden relative group cursor-pointer"
+                    style={{ border: "1.5px solid rgba(0,0,0,0.08)", transition: "all 0.2s" }}
+                    onMouseEnter={e => {
+                      (e.currentTarget as HTMLElement).style.borderColor = "#1B87C8";
+                      (e.currentTarget as HTMLElement).style.transform = "translateY(-4px)";
+                      (e.currentTarget as HTMLElement).style.boxShadow = "0 8px 32px rgba(27,135,200,0.15)";
+                    }}
+                    onMouseLeave={e => {
+                      (e.currentTarget as HTMLElement).style.borderColor = "rgba(0,0,0,0.08)";
+                      (e.currentTarget as HTMLElement).style.transform = "translateY(0)";
+                      (e.currentTarget as HTMLElement).style.boxShadow = "none";
+                    }}
+                  >
+                    {textoBadge && (
+                      <span
+                        className="absolute top-3 left-3 text-xs font-bold px-3 py-1 rounded z-10"
+                        style={
+                          enOferta
+                            ? { background: "#16A34A", color: "white" }
+                            : { background: "#F5A623", color: "#1A1A1A" }
+                        }
+                      >
+                        {enOferta ? "🔥 Oferta" : textoBadge}
+                      </span>
+                    )}
+                    <div className="h-44 flex items-center justify-center bg-light overflow-hidden">
+                      {p.imagen_url ? (
+                        <img src={p.imagen_url} alt={p.nombre} loading="lazy" decoding="async" className="w-full h-full object-cover" />
+                      ) : (
+                        <span className="text-6xl">{p.icono}</span>
+                      )}
+                    </div>
+                    <div className="p-4">
+                      <div className="text-xs font-semibold uppercase tracking-wide mb-1 text-primary">{p.marca}</div>
+                      <div className="font-semibold text-sm leading-snug mb-1 text-[#1A1A1A]">{p.nombre}</div>
+                      <div className="text-xs mb-3 text-gray-400">SKU: {p.sku}</div>
+                      <div className="font-black text-xl mb-3">
+                        ${p.precio.toLocaleString("es-AR")}
+                      </div>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          addItem({ id: p.sku, name: p.nombre, price: p.precio, brand: p.marca, icon: p.icono });
+                        }}
+                        className="w-full text-white text-sm font-semibold py-2 rounded bg-primary hover:bg-primary-dark transition-all cursor-pointer"
+                      >
+                        🛒 Agregar al carrito
+                      </button>
+                    </div>
+                  </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
         </div>
       </section>
+
+      {/* SECCIÓN OFERTAS */}
+      {!loading && productosOferta.length > 0 && (
+        <section className="pb-16 px-6">
+          <div className="max-w-6xl mx-auto">
+            <div className="flex justify-between items-end mb-6">
+              <div>
+                <h2 className="font-black uppercase text-3xl sm:text-4xl">
+                  🔥 Sección <span className="text-emerald-600">Ofertas</span>
+                </h2>
+                <p className="text-sm text-mid mt-1">
+                  Oportunidades destacadas en herramientas, iluminación y materiales
+                </p>
+              </div>
+              <Link href="/productos?ofertas=1" className="text-sm font-semibold text-emerald-700 hover:underline">
+                Ver todas las ofertas →
+              </Link>
+            </div>
+
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-5">
+              {productosOferta.map((p) => (
+                  <div
+                    key={`oferta-${p.id}`}
+                    onClick={() => setProductoSeleccionado(p)}
+                    className="bg-white rounded-xl overflow-hidden relative group cursor-pointer border-2 border-emerald-500/30 hover:border-emerald-600 transition-all hover:-translate-y-1 hover:shadow-lg"
+                  >
+                    <span className="absolute top-3 left-3 text-xs font-bold px-3 py-1 rounded z-10 bg-emerald-600 text-white">
+                      🔥 Oferta
+                    </span>
+                    <div className="h-44 flex items-center justify-center bg-light overflow-hidden">
+                      {p.imagen_url ? (
+                        <img src={p.imagen_url} alt={p.nombre} loading="lazy" decoding="async" className="w-full h-full object-cover" />
+                      ) : (
+                        <span className="text-6xl">{p.icono}</span>
+                      )}
+                    </div>
+                    <div className="p-4">
+                      <div className="text-xs font-semibold uppercase tracking-wide mb-1 text-primary">{p.marca}</div>
+                      <div className="font-semibold text-sm leading-snug mb-1 text-[#1A1A1A]">{p.nombre}</div>
+                      <div className="text-xs mb-3 text-gray-400">SKU: {p.sku}</div>
+                      <div className="font-black text-xl mb-3 text-emerald-700">
+                        ${p.precio.toLocaleString("es-AR")}
+                      </div>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          addItem({ id: p.sku, name: p.nombre, price: p.precio, brand: p.marca, icon: p.icono });
+                        }}
+                        className="w-full text-white text-sm font-semibold py-2 rounded bg-emerald-600 hover:bg-emerald-700 transition-all cursor-pointer"
+                      >
+                        🛒 Agregar al carrito
+                      </button>
+                    </div>
+                  </div>
+                ))}
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Modal de detalle de producto */}
       <ProductDetailModal
@@ -250,7 +427,7 @@ export default function Home() {
                 En herramientas eléctricas seleccionadas. Válido hasta agotar stock.
               </p>
               <Link
-                href="/productos"
+                href="/productos?ofertas=1"
                 className="inline-block font-semibold px-6 py-3 rounded bg-primary hover:bg-primary-dark text-white transition-all"
               >
                 Ver ofertas →

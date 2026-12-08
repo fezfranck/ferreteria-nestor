@@ -5,11 +5,18 @@ import { useAuth } from "../../context/AuthContext";
 import {
   useConfig,
   HorariosConfig,
-  RedSocialConfig,
   AccesoRapidoConfig,
   CONFIG_DEFAULTS,
 } from "../../context/ConfigContext";
 import { esUrlSegura, mensajeErrorUrl } from "../../lib/urlValidation";
+import {
+  REDES_SOCIALES_CATALOGO,
+  RedSocialId,
+  RedSocialItem,
+  normalizarRedesSociales,
+  validarUrlRedSocial,
+} from "../../lib/redesSociales";
+import { SocialIcon } from "../../components/SocialIcons";
 
 const COLORES_DISPONIBLES = [
   { label: "Naranja", value: "#F5A623" },
@@ -46,11 +53,11 @@ export default function AdminConfiguracion() {
   // 3. Horarios
   const [horarios, setHorarios] = useState<HorariosConfig>(CONFIG_DEFAULTS.horarios);
 
-  // 4. Redes sociales
-  const [redesSociales, setRedesSociales] = useState<RedSocialConfig[]>([]);
-  const [nuevaRedNombre, setNuevaRedNombre] = useState("");
-  const [nuevaRedUrl, setNuevaRedUrl] = useState("");
-  const [nuevaRedIcono, setNuevaRedIcono] = useState("");
+  // 4. Redes sociales (6 redes fijas: Instagram, Facebook, WhatsApp, TikTok, YouTube, X)
+  const [redesSociales, setRedesSociales] = useState<RedSocialItem[]>(
+    () => normalizarRedesSociales([])
+  );
+  const puedeEditarRedes = user?.rol === "superadmin" || user?.rol === "admin";
 
   // 5. Accesos rápidos
   const [accesosRapidos, setAccesosRapidos] = useState<AccesoRapidoConfig[]>([]);
@@ -82,7 +89,7 @@ export default function AdminConfiguracion() {
           setEmailContacto(data.email_contacto || CONFIG_DEFAULTS.email_contacto);
           setDireccion(data.direccion || CONFIG_DEFAULTS.direccion);
           setHorarios(data.horarios && typeof data.horarios === "object" ? { ...CONFIG_DEFAULTS.horarios, ...data.horarios } : CONFIG_DEFAULTS.horarios);
-          setRedesSociales(Array.isArray(data.redes_sociales) && data.redes_sociales.length > 0 ? data.redes_sociales : CONFIG_DEFAULTS.redes_sociales);
+          setRedesSociales(normalizarRedesSociales(data.redes_sociales));
           setAccesosRapidos(Array.isArray(data.accesos_rapidos) && data.accesos_rapidos.length > 0 ? data.accesos_rapidos : CONFIG_DEFAULTS.accesos_rapidos);
         }
       } catch (err) {
@@ -106,34 +113,11 @@ export default function AdminConfiguracion() {
     setFormasPago(formasPago.filter((_, i) => i !== index));
   };
 
-  // Handlers para redes sociales
-  const agregarRedSocial = () => {
-    if (!nuevaRedNombre.trim() || !nuevaRedUrl.trim()) return;
-    if (!nuevaRedUrl.startsWith("https://")) {
-      setMensaje({ tipo: "error", texto: "La URL de la red social debe comenzar con https://" });
-      return;
-    }
-    const nueva: RedSocialConfig = {
-      id: `red-${Date.now()}`,
-      red: nuevaRedNombre.trim(),
-      url: nuevaRedUrl.trim(),
-      icono: nuevaRedIcono.trim() || nuevaRedNombre.slice(0, 2).toLowerCase(),
-      activo: true,
-    };
-    setRedesSociales([...redesSociales, nueva]);
-    setNuevaRedNombre("");
-    setNuevaRedUrl("");
-    setNuevaRedIcono("");
-  };
-
-  const toggleRedSocial = (id: string) => {
-    setRedesSociales(
-      redesSociales.map((r) => (r.id === id ? { ...r, activo: !r.activo } : r))
+  // Handler para actualizar solo el enlace de una red social predefinida
+  const actualizarEnlaceRedSocial = (id: RedSocialId, url: string) => {
+    setRedesSociales((prev) =>
+      prev.map((r) => (r.id === id ? { ...r, url, activo: Boolean(url.trim()) } : r))
     );
-  };
-
-  const eliminarRedSocial = (id: string) => {
-    setRedesSociales(redesSociales.filter((r) => r.id !== id));
   };
 
   // Handlers para accesos rápidos
@@ -213,21 +197,34 @@ export default function AdminConfiguracion() {
       }
     }
 
-    // Validar URLs de redes sociales
-    for (const r of redesSociales) {
-      if (r.activo && (!r.url || !r.url.startsWith("https://"))) {
-        setMensaje({
-          tipo: "error",
-          texto: `La URL de la red social '${r.red}' debe comenzar con https://`,
-        });
-        setGuardando(false);
-        return;
+    // Validar URLs de redes sociales (solo cuando el rol puede editarlas)
+    const redesLimpias = redesSociales.map((r) => ({
+      ...r,
+      url: r.url.trim(),
+      activo: Boolean(r.url.trim()),
+    }));
+
+    if (puedeEditarRedes) {
+      for (const r of redesLimpias) {
+        const resVal = validarUrlRedSocial(r.url);
+        if (!resVal.valida) {
+          setMensaje({
+            tipo: "error",
+            texto: `Enlace inválido para ${r.red}: ${resVal.error}`,
+          });
+          setGuardando(false);
+          return;
+        }
       }
     }
 
-    const payload: any = {
+    const payload: Record<string, unknown> = {
       descuento_porcentaje: Number(descuento) || 0,
     };
+
+    if (puedeEditarRedes) {
+      payload.redes_sociales = redesLimpias.filter((r) => r.url.length > 0);
+    }
 
     if (user?.rol === "superadmin") {
       payload.costo_envio = Number(costoEnvio) || 0;
@@ -237,21 +234,40 @@ export default function AdminConfiguracion() {
       payload.email_contacto = emailContacto.trim();
       payload.direccion = direccion.trim();
       payload.horarios = horarios;
-      payload.redes_sociales = redesSociales;
       payload.accesos_rapidos = accesosRapidos;
     }
 
-    const { error } = await supabase
-      .from("configuracion")
-      .update(payload)
-      .eq("id", 1);
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (!token) {
+        setMensaje({ tipo: "error", texto: "Tu sesión expiró. Volvé a iniciar sesión." });
+        setGuardando(false);
+        return;
+      }
 
-    if (error) {
-      console.error("Error al guardar configuración:", error);
-      setMensaje({ tipo: "error", texto: `Error en la base de datos: ${error.message}` });
-    } else {
-      setMensaje({ tipo: "ok", texto: "¡Configuración actualizada y sincronizada en toda la web correctamente!" });
-      await refreshConfig();
+      const res = await fetch("/api/admin/configuracion", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        setMensaje({
+          tipo: "error",
+          texto: `No se pudo guardar la configuración: ${json?.error || res.statusText}`,
+        });
+      } else {
+        setMensaje({ tipo: "ok", texto: "¡Configuración actualizada y sincronizada en toda la web correctamente!" });
+        await refreshConfig();
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Error de red";
+      setMensaje({ tipo: "error", texto: `Error al guardar configuración: ${msg}` });
     }
 
     setGuardando(false);
@@ -715,113 +731,97 @@ export default function AdminConfiguracion() {
             </div>
           )}
 
-          {/* SECCIÓN 5: REDES SOCIALES (SOLO SUPERADMIN) */}
-          {user?.rol === "superadmin" && (
+          {/* SECCIÓN 5: REDES SOCIALES (SUPERADMIN Y ADMINISTRADOR) */}
+          {puedeEditarRedes && (
             <div className="bg-white rounded-2xl p-6 border border-black/8 shadow-xs flex flex-col gap-5">
-              <div className="flex items-center gap-2 border-b border-black/8 pb-3">
-                <span className="text-xl">🌐</span>
-                <h3 className="font-black text-lg uppercase text-gray-900" style={{ fontFamily: "'Barlow Condensed', sans-serif" }}>
-                  Redes Sociales y Enlaces Externos
-                </h3>
-              </div>
-
-              {/* Lista de redes */}
-              <div className="flex flex-col gap-2.5">
-                {redesSociales.map((r) => (
-                  <div
-                    key={r.id}
-                    className="p-3 rounded-xl border border-black/8 bg-gray-50 flex items-center justify-between gap-3 text-xs"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <span className="w-8 h-8 rounded-full bg-gray-800 text-white font-bold flex items-center justify-center flex-shrink-0">
-                        {r.icono || r.red.slice(0, 2).toLowerCase()}
-                      </span>
-                      <div className="min-w-0">
-                        <div className="font-bold text-gray-900">{r.red}</div>
-                        <div className="text-[11px] text-gray-400 truncate max-w-[200px]">{r.url}</div>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 flex-shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => toggleRedSocial(r.id)}
-                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
-                          r.activo ? "bg-emerald-100 text-emerald-800" : "bg-gray-200 text-gray-500"
-                        }`}
-                      >
-                        {r.activo ? "Activo" : "Inactivo"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => eliminarRedSocial(r.id)}
-                        className="text-red-500 hover:text-red-700 font-bold p-1"
-                      >
-                        🗑️
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              {/* Agregar nueva red */}
-              <div className="p-4 rounded-xl border border-dashed border-gray-300 bg-gray-50/60 flex flex-col gap-2.5">
-                <span className="text-xs font-bold uppercase text-gray-600">Nueva red social</span>
-                <div className="grid grid-cols-3 gap-2">
+              <div className="flex items-center justify-between border-b border-black/8 pb-3">
+                <div className="flex items-center gap-2">
+                  <span className="text-xl">🌐</span>
                   <div>
-                    <input
-                      type="text"
-                      placeholder="Nombre (ej. Facebook)"
-                      value={nuevaRedNombre}
-                      onChange={(e) => setNuevaRedNombre(e.target.value)}
-                      style={inputStyle}
-                    />
+                    <h3 className="font-black text-lg uppercase text-gray-900" style={{ fontFamily: "'Barlow Condensed', sans-serif" }}>
+                      Redes Sociales
+                    </h3>
+                    <p className="text-xs text-gray-400">
+                      Cargá únicamente el enlace de cada red. Las redes vacías no se mostrarán en el sitio.
+                    </p>
                   </div>
-                  <div className="col-span-2">
-                    <input
-                      type="text"
-                      placeholder="URL (debe empezar con https://)"
-                      value={nuevaRedUrl}
-                      onChange={(e) => setNuevaRedUrl(e.target.value)}
-                      style={inputStyle}
-                    />
-                  </div>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <input
-                    type="text"
-                    placeholder="Ícono / Letra corta (ej. fb, ig, in)"
-                    value={nuevaRedIcono}
-                    onChange={(e) => setNuevaRedIcono(e.target.value)}
-                    style={inputStyle}
-                    className="max-w-[200px]"
-                  />
-                  <button
-                    type="button"
-                    onClick={agregarRedSocial}
-                    className="px-4 py-2 rounded-lg text-xs font-bold text-white bg-[#1B87C8] hover:bg-[#1569A0] transition-colors"
-                  >
-                    + Agregar red
-                  </button>
                 </div>
               </div>
 
-              {/* VISTA PREVIA PIE DE PÁGINA */}
+              <div className="flex flex-col gap-3">
+                {REDES_SOCIALES_CATALOGO.map((meta) => {
+                  const actual = redesSociales.find((r) => r.id === meta.id);
+                  const urlVal = actual?.url || "";
+                  const validacion = validarUrlRedSocial(urlVal);
+                  return (
+                    <div key={meta.id} className="flex flex-col gap-1">
+                      <label className="text-xs font-bold text-gray-700 flex items-center gap-2">
+                        <span className="w-6 h-6 rounded-full bg-gray-900 text-white flex items-center justify-center flex-shrink-0">
+                          <SocialIcon id={meta.id} className="w-3.5 h-3.5" />
+                        </span>
+                        <span>{meta.nombre}</span>
+                        {urlVal.trim() && validacion.valida && (
+                          <span className="ml-auto text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
+                            Visible
+                          </span>
+                        )}
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          type="url"
+                          placeholder={meta.placeholder}
+                          value={urlVal}
+                          onChange={(e) => actualizarEnlaceRedSocial(meta.id, e.target.value)}
+                          style={{
+                            ...inputStyle,
+                            borderColor: !validacion.valida ? "#DC2626" : "rgba(0,0,0,0.12)",
+                          }}
+                        />
+                        {urlVal && (
+                          <button
+                            type="button"
+                            onClick={() => actualizarEnlaceRedSocial(meta.id, "")}
+                            className="px-3 py-2 rounded-lg text-xs font-semibold text-gray-500 hover:text-red-600 hover:bg-red-50 border border-black/10 transition-colors cursor-pointer"
+                            title={`Quitar enlace de ${meta.nombre}`}
+                          >
+                            Limpiar
+                          </button>
+                        )}
+                      </div>
+                      {!validacion.valida && (
+                        <span className="text-[11px] text-red-600 font-medium">
+                          {validacion.error}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* VISTA PREVIA DE REDES ACTIVAS */}
               <div className="p-4 rounded-xl bg-[#1A1A1A] text-white flex flex-col gap-2">
                 <span className="text-[10px] font-bold uppercase text-gray-400 block">
-                  Vista previa de botones en el Footer:
+                  Vista previa de íconos visibles en la barra y pie de página:
                 </span>
-                <div className="flex gap-2">
-                  {redesSociales.filter((r) => r.activo).map((r) => (
-                    <div
-                      key={r.id}
-                      className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold"
-                      style={{ background: "rgba(255,255,255,0.12)", color: "white" }}
-                      title={r.red}
-                    >
-                      {r.icono || r.red.slice(0, 2).toLowerCase()}
-                    </div>
-                  ))}
+                <div className="flex flex-wrap gap-2">
+                  {redesSociales.filter((r) => r.url.trim() && validarUrlRedSocial(r.url).valida).length > 0 ? (
+                    redesSociales
+                      .filter((r) => r.url.trim() && validarUrlRedSocial(r.url).valida)
+                      .map((r) => (
+                        <div
+                          key={r.id}
+                          className="w-9 h-9 rounded-full flex items-center justify-center"
+                          style={{ background: "rgba(255,255,255,0.12)", color: "white" }}
+                          title={r.red}
+                        >
+                          <SocialIcon id={r.id} className="w-4 h-4" />
+                        </div>
+                      ))
+                  ) : (
+                    <span className="text-xs text-gray-400">
+                      Ninguna red configurada por el momento (no se mostrará la barra flotante).
+                    </span>
+                  )}
                 </div>
               </div>
             </div>

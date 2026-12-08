@@ -1,7 +1,8 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useCart } from "../context/CartContext";
-import { obtenerCategorias, Categoria, CATEGORIAS_DEFAULT } from "../lib/categorias";
+import { useCategorias } from "../context/CategoriasContext";
+import { iconoCategoria } from "../lib/categorias";
 
 export interface ModalProducto {
   id: string | number;
@@ -12,6 +13,7 @@ export interface ModalProducto {
   icono: string;
   imagen_url: string | null;
   badge?: string | null;
+  en_oferta?: boolean;
   stock: number;
   categoria_id?: number | null;
 }
@@ -26,11 +28,7 @@ export default function ProductDetailModal({ producto, isOpen, onClose }: Props)
   const { addItem } = useCart();
   const [cantidad, setCantidad] = useState(1);
   const [agregadoExitoso, setAgregadoExitoso] = useState(false);
-  const [categorias, setCategorias] = useState<Categoria[]>(CATEGORIAS_DEFAULT);
-
-  useEffect(() => {
-    obtenerCategorias().then(setCategorias);
-  }, []);
+  const { categorias } = useCategorias();
 
   useEffect(() => {
     if (isOpen) {
@@ -111,7 +109,7 @@ export default function ProductDetailModal({ producto, isOpen, onClose }: Props)
         <div className="flex items-center justify-between px-6 py-4 border-b border-black/8 flex-shrink-0 bg-[#FAFCFE]">
           <div className="flex items-center gap-2">
             <span className="text-xs font-bold uppercase tracking-wider text-[#1B87C8]">
-              {categoriaNombre}
+              {catEncontrada ? `${iconoCategoria(catEncontrada.emoji)} ${categoriaNombre}` : categoriaNombre}
             </span>
             <span className="text-gray-300">•</span>
             <span className="text-xs text-gray-400 font-mono">SKU: {producto.sku}</span>
@@ -130,16 +128,16 @@ export default function ProductDetailModal({ producto, isOpen, onClose }: Props)
           {/* FOTO O ICONO GRANDE */}
           <div className="w-full md:w-1/2 flex flex-col">
             <div className="w-full h-64 sm:h-72 rounded-2xl bg-[#F0F7FD] border border-[#D6EAF8] flex items-center justify-center overflow-hidden relative group">
-              {producto.badge && (
+              {(producto.en_oferta || producto.badge) && (
                 <span
                   className="absolute top-3 left-3 text-xs font-bold px-3 py-1 rounded-full z-10 shadow-xs"
                   style={
-                    producto.badge === "Oferta"
+                    producto.en_oferta || producto.badge === "Oferta"
                       ? { background: "#16A34A", color: "white" }
                       : { background: "#F5A623", color: "#1A1A1A" }
                   }
                 >
-                  {producto.badge}
+                  {producto.en_oferta || producto.badge === "Oferta" ? "🔥 Oferta" : producto.badge}
                 </span>
               )}
 

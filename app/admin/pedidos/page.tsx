@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { supabase } from "../../lib/supabase";
+import { suscribirTablaRealtime } from "../../lib/realtimeManager";
 import { useAuth } from "../../context/AuthContext";
 import { obtenerEnlaceWhatsApp } from "../../lib/whatsapp";
 import {
@@ -74,12 +75,15 @@ export default function AdminPedidos() {
   const [motivoRechazo, setMotivoRechazo] = useState("");
 
   useEffect(() => {
-    fetchPedidos();
+    fetchPedidos(false);
+    return suscribirTablaRealtime("pedidos", () => {
+      fetchPedidos(true);
+    });
   }, []);
 
   // Cargar pedidos
-  async function fetchPedidos() {
-    setLoading(true);
+  async function fetchPedidos(silencioso = false) {
+    if (!silencioso) setLoading(true);
     try {
       const { data, error } = await supabase
         .from("pedidos")
@@ -90,36 +94,38 @@ export default function AdminPedidos() {
         const list = data as Pedido[];
         setPedidos(list);
 
-        // Detectar si hay filtro en URL
-        let filtroDeseado: string = ESTADOS_PEDIDO.PENDIENTE_REVISION;
-        if (typeof window !== "undefined") {
-          const params = new URLSearchParams(window.location.search);
-          const f = params.get("filtro") || params.get("estado");
-          if (f) {
-            if (f.toLowerCase().includes("pendiente")) {
-              filtroDeseado = ESTADOS_PEDIDO.PENDIENTE_REVISION;
-            } else if (f === "all") {
-              filtroDeseado = "all";
+        if (!silencioso) {
+          // Detectar si hay filtro en URL
+          let filtroDeseado: string = ESTADOS_PEDIDO.PENDIENTE_REVISION;
+          if (typeof window !== "undefined") {
+            const params = new URLSearchParams(window.location.search);
+            const f = params.get("filtro") || params.get("estado");
+            if (f) {
+              if (f.toLowerCase().includes("pendiente")) {
+                filtroDeseado = ESTADOS_PEDIDO.PENDIENTE_REVISION;
+              } else if (f === "all") {
+                filtroDeseado = "all";
+              } else {
+                filtroDeseado = f;
+              }
             } else {
-              filtroDeseado = f;
-            }
-          } else {
-            // Si no hay parámetro y no hay pedidos pendientes, mostrar todos
-            const hayPendientes = list.some((p) => p.estado === ESTADOS_PEDIDO.PENDIENTE_REVISION);
-            if (!hayPendientes) {
-              filtroDeseado = "all";
+              // Si no hay parámetro y no hay pedidos pendientes, mostrar todos
+              const hayPendientes = list.some((p) => p.estado === ESTADOS_PEDIDO.PENDIENTE_REVISION);
+              if (!hayPendientes) {
+                filtroDeseado = "all";
+              }
             }
           }
-        }
 
-        setEstadoFiltro(filtroDeseado);
+          setEstadoFiltro(filtroDeseado);
 
-        // Autoseleccionar primer pedido pendiente de revisión para inspeccionar de inmediato
-        const pendientes = list.filter((p) => p.estado === ESTADOS_PEDIDO.PENDIENTE_REVISION);
-        if (pendientes.length > 0) {
-          setPedidoDetalle(pendientes[0]);
-        } else if (list.length > 0) {
-          setPedidoDetalle(list[0]);
+          // Autoseleccionar primer pedido pendiente de revisión para inspeccionar de inmediato
+          const pendientes = list.filter((p) => p.estado === ESTADOS_PEDIDO.PENDIENTE_REVISION);
+          if (pendientes.length > 0) {
+            setPedidoDetalle(pendientes[0]);
+          } else if (list.length > 0) {
+            setPedidoDetalle(list[0]);
+          }
         }
       } else if (error) {
         console.error("Error fetching orders:", error);
@@ -127,7 +133,7 @@ export default function AdminPedidos() {
     } catch (err) {
       console.error("Connection error loading orders:", err);
     } finally {
-      setLoading(false);
+      if (!silencioso) setLoading(false);
     }
   }
 

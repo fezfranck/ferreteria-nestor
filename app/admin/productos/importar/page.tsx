@@ -5,11 +5,11 @@ import { useRouter } from "next/navigation";
 import * as XLSX from "xlsx";
 import JSZip from "jszip";
 import { useAuth } from "../../../context/AuthContext";
+import { useCategorias } from "../../../context/CategoriasContext";
 import { supabase } from "../../../lib/supabase";
 import {
-  Categoria,
-  CATEGORIAS_DEFAULT,
-  obtenerCategorias,
+  iconoCategoria,
+  normalizarTexto,
   obtenerDiccionariosCategorias,
 } from "../../../lib/categorias";
 
@@ -19,10 +19,15 @@ interface FilaImportada {
   nombre: string;
   marca: string;
   precio: number;
+  precio_anterior: number | null;
   stock: number;
-  categoria_id: number;
+  categoria_id: number | null;
   categoria_nombre: string;
+  en_oferta: boolean;
   badge: string | null;
+  activo: boolean;
+  icono: string;
+  descripcion: string | null;
   imagen_url: string | null;
   imagen_zip_archivo?: string | null;
   esValido: boolean;
@@ -40,18 +45,10 @@ export default function CargaMasivaProductosPage() {
     }
   }, [user, router]);
 
-  // Categorías dinámicas desde Supabase
-  const [categoriasList, setCategoriasList] = useState<Categoria[]>(CATEGORIAS_DEFAULT);
+  // Categorías dinámicas desde Supabase (fuente única)
+  const { categorias: categoriasList } = useCategorias();
 
-  useEffect(() => {
-    async function cargarCategorias() {
-      const cats = await obtenerCategorias();
-      setCategoriasList(cats);
-    }
-    cargarCategorias();
-  }, []);
-
-  const { mapaPorId: CATEGORIAS, mapaPorNombre: CATEGORIAS_NORM } = useMemo(() => {
+  const { mapaPorId: CATEGORIAS, mapaNombrePorId: CATEGORIAS_NOMBRE, mapaPorNombre: CATEGORIAS_NORM } = useMemo(() => {
     return obtenerDiccionariosCategorias(categoriasList);
   }, [categoriasList]);
 
@@ -82,58 +79,29 @@ export default function CargaMasivaProductosPage() {
   const zipInputRef = useRef<HTMLInputElement>(null);
 
   // -------------------------------------------------------------
-  // GENERADOR DE PRODUCTOS EJEMPLO BASADO EN CATEGORÍAS VIGENTES
+  // GENERADOR DE PRODUCTOS EJEMPLO BASADO EN TODAS LAS CATEGORÍAS VIGENTES
   // -------------------------------------------------------------
   function generarProductosModelo() {
-    const prods = [
-      {
-        sku: "CBL-25-AZ",
-        nombre: "Cable Unipolar 2.5mm Azul x100m",
-        marca: "Prysmian",
-        precio: 45900,
-        stock: 25,
-        categoria_id: categoriasList[3]?.id || 4,
-        badge: "Destacado",
-        imagen_url: "https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?w=500",
-      },
-      {
-        sku: "TAL-PERC-750",
-        nombre: "Taladro Percutor 750W 13mm",
-        marca: "Bosch",
-        precio: 115000,
-        stock: 10,
-        categoria_id: categoriasList[1]?.id || 2,
-        badge: "",
-        imagen_url: "",
-      },
-      {
-        sku: "LAMP-LED-9W",
-        nombre: "Lámpara LED Bulbo 9W Luz Fría",
-        marca: "Philips",
-        precio: 2400,
-        stock: 150,
-        categoria_id: categoriasList[2]?.id || 3,
-        badge: "Oferta",
-        imagen_url: "",
-      },
-    ];
-
-    // Si existen más categorías creadas dinámicamente, agregar un ejemplo adicional
-    if (categoriasList.length > 3) {
-      const extraCat = categoriasList[categoriasList.length - 1];
-      prods.push({
-        sku: `PROD-CAT-${extraCat.id}`,
-        nombre: `Producto de Ejemplo ${extraCat.nombre}`,
-        marca: "Marca Genérica",
-        precio: 18500,
-        stock: 40,
-        categoria_id: extraCat.id,
-        badge: "Nuevo",
-        imagen_url: "",
-      });
+    if (categoriasList.length === 0) {
+      return [];
     }
 
-    return prods;
+    return categoriasList.map((cat, idx) => ({
+      sku: `EJ-${cat.id}-${String(idx + 1).padStart(3, "0")}`,
+      nombre: `Producto ejemplo ${cat.nombre}`,
+      marca: idx === 0 ? "Bosch" : idx === 1 ? "Stanley" : "Marca Genérica",
+      precio: 15000 + idx * 2500,
+      precio_anterior: "",
+      stock: 20,
+      categoria_id: cat.id,
+      categoria: cat.nombre,
+      en_oferta: idx === 0 ? "SI" : "NO",
+      badge: idx === 0 ? "Oferta" : "",
+      activo: "SI",
+      icono: iconoCategoria(cat.emoji),
+      descripcion: "",
+      imagen_url: "",
+    }));
   }
 
   // -------------------------------------------------------------
@@ -142,9 +110,9 @@ export default function CargaMasivaProductosPage() {
   function descargarPlantillaCSV() {
     const datosModelo = generarProductosModelo();
     const hoja = XLSX.utils.json_to_sheet(datosModelo);
-    const csvString = XLSX.utils.sheet_to_csv(hoja);
+    const csvString = XLSX.utils.sheet_to_csv(hoja, { FS: ";" });
 
-    // Anteponer BOM UTF-8 (\uFEFF) para que Excel lo abra con acentos correctos
+    // Anteponer BOM UTF-8 (\uFEFF) para que Excel lo abra con acentos y ñ correctos
     const blob = new Blob(["\uFEFF" + csvString], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const enlace = document.createElement("a");
@@ -153,6 +121,7 @@ export default function CargaMasivaProductosPage() {
     document.body.appendChild(enlace);
     enlace.click();
     document.body.removeChild(enlace);
+    URL.revokeObjectURL(url);
   }
 
   // -------------------------------------------------------------
@@ -166,7 +135,8 @@ export default function CargaMasivaProductosPage() {
     const categoriasAyuda = categoriasList.map((c) => ({
       ID_Categoria: c.id,
       Nombre: c.nombre,
-      Emoji: c.emoji || "📦",
+      Slug: c.slug || "",
+      Emoji: iconoCategoria(c.emoji),
     }));
     const hojaCategorias = XLSX.utils.json_to_sheet(categoriasAyuda);
 
@@ -214,16 +184,33 @@ export default function CargaMasivaProductosPage() {
 
       // 2. Leer archivo Excel / CSV
       const buffer = await archivoExcel.arrayBuffer();
-      const wb = XLSX.read(buffer, { type: "array" });
+      const esCsv = archivoExcel.name.toLowerCase().endsWith(".csv");
+      let wb: XLSX.WorkBook;
+      if (esCsv) {
+        const csvText = new TextDecoder("utf-8").decode(buffer).replace(/^\uFEFF/, "");
+        const primeraLinea = csvText.split(/\r?\n/)[0] || "";
+        const separador = primeraLinea.includes(";") ? ";" : ",";
+        wb = XLSX.read(csvText, { type: "string", FS: separador });
+      } else {
+        wb = XLSX.read(buffer, { type: "array" });
+      }
       const primerHojaNombre = wb.SheetNames[0];
       const hoja = wb.Sheets[primerHojaNombre];
-      const datosCrudos: any[] = XLSX.utils.sheet_to_json(hoja, { defval: "" });
+      const datosCrudos: Record<string, unknown>[] = XLSX.utils.sheet_to_json(hoja, { defval: "" });
 
       if (datosCrudos.length === 0) {
         setErrorSubida("El archivo está vacío o no contiene filas con datos.");
         setProcesandoArchivo(false);
         return;
       }
+
+      const parseBool = (val: unknown, fallback: boolean): boolean => {
+        if (val === undefined || val === null || String(val).trim() === "") return fallback;
+        const n = normalizarTexto(String(val));
+        if (["si", "true", "1", "yes", "verdadero"].includes(n)) return true;
+        if (["no", "false", "0", "falso"].includes(n)) return false;
+        return fallback;
+      };
 
       // 3. Validar filas
       const skusEnArchivo = new Set<string>();
@@ -242,20 +229,21 @@ export default function CargaMasivaProductosPage() {
       });
 
       const filasProcesadas: FilaImportada[] = datosCrudos.map((fila, idx) => {
+        const numeroFila = idx + 1;
         const errores: string[] = [];
 
         // SKU
         const sku = String(fila.sku || fila.SKU || "").trim().toUpperCase();
         if (!sku) {
-          errores.push("SKU vacío");
+          errores.push(`Fila ${numeroFila}: SKU vacío`);
         } else if (skusDuplicados.has(sku)) {
-          errores.push("SKU duplicado en el archivo");
+          errores.push(`Fila ${numeroFila}: SKU duplicado en el archivo`);
         }
 
         // Nombre
         const nombre = String(fila.nombre || fila.Nombre || "").trim();
         if (!nombre) {
-          errores.push("Nombre vacío");
+          errores.push(`Fila ${numeroFila}: Nombre vacío`);
         }
 
         // Marca
@@ -265,33 +253,71 @@ export default function CargaMasivaProductosPage() {
         const precioRaw = fila.precio ?? fila.Precio;
         const precio = Number(precioRaw);
         if (isNaN(precio) || precio <= 0) {
-          errores.push("Precio inválido (debe ser numérico > 0)");
+          errores.push(`Fila ${numeroFila}: Precio inválido (debe ser numérico > 0)`);
         }
+
+        // Precio anterior
+        const precioAntRaw = fila.precio_anterior ?? fila.Precio_Anterior;
+        const precioAntTrim = String(precioAntRaw ?? "").trim();
+        const precio_anterior =
+          precioAntTrim !== "" && !isNaN(Number(precioAntTrim)) && Number(precioAntTrim) > 0
+            ? Number(precioAntTrim)
+            : null;
 
         // Stock
         const stockRaw = fila.stock ?? fila.Stock ?? 0;
-        const stock = Number(stockRaw);
+        const stock = Number(stockRaw === "" ? 0 : stockRaw);
         if (isNaN(stock) || stock < 0 || !Number.isInteger(stock)) {
-          errores.push("Stock inválido (debe ser un entero >= 0)");
+          errores.push(`Fila ${numeroFila}: Stock inválido (debe ser un entero >= 0)`);
         }
 
-        // Categoría
-        const catRaw = fila.categoria_id ?? fila.categoria ?? fila.Categoria;
-        let categoria_id = Number(catRaw);
-        if (isNaN(categoria_id) && typeof catRaw === "string") {
-          const norm = catRaw.toLowerCase().trim();
-          if (CATEGORIAS_NORM[norm]) {
-            categoria_id = CATEGORIAS_NORM[norm];
+        // Categoría (resolver por categoria_id numérico/nombre o columna categoria)
+        const catIdRaw = String(fila.categoria_id ?? "").trim();
+        const catNombreRaw = String(fila.categoria ?? fila.Categoria ?? "").trim();
+        let categoriaResuelta: number | null = null;
+
+        if (catIdRaw !== "") {
+          if (/^\d+$/.test(catIdRaw)) {
+            const idNum = Number(catIdRaw);
+            if (CATEGORIAS[idNum]) {
+              categoriaResuelta = idNum;
+            }
+          } else {
+            const normId = normalizarTexto(catIdRaw);
+            if (CATEGORIAS_NORM[normId]) {
+              categoriaResuelta = CATEGORIAS_NORM[normId];
+            }
+          }
+        } else if (catNombreRaw !== "") {
+          if (/^\d+$/.test(catNombreRaw)) {
+            const idNum = Number(catNombreRaw);
+            if (CATEGORIAS[idNum]) {
+              categoriaResuelta = idNum;
+            }
+          } else {
+            const normNom = normalizarTexto(catNombreRaw);
+            if (CATEGORIAS_NORM[normNom]) {
+              categoriaResuelta = CATEGORIAS_NORM[normNom];
+            }
           }
         }
 
-        if (!CATEGORIAS[categoria_id]) {
-          const idsValidos = Object.keys(CATEGORIAS).join(", ");
-          errores.push(`Categoría inválida o no encontrada (ID o nombre "${catRaw || ""}"). IDs válidos: ${idsValidos}`);
+        const valorIngresadoCat = catIdRaw || catNombreRaw;
+        if (categoriaResuelta === null || !CATEGORIAS[categoriaResuelta]) {
+          errores.push(
+            `Fila ${numeroFila}: la categoría "${valorIngresadoCat || "(vacía)"}" no existe.`
+          );
         }
 
-        // Badge
+        // Badge y oferta
         const badge = fila.badge || fila.Badge ? String(fila.badge || fila.Badge).trim() : null;
+        const en_oferta =
+          parseBool(fila.en_oferta ?? fila.oferta, false) ||
+          (badge ? normalizarTexto(badge) === "oferta" : false);
+        const activo = parseBool(fila.activo, true);
+        const icono = String(fila.icono || "").trim() || "📦";
+        const descripcionRaw = String(fila.descripcion ?? "").trim();
+        const descripcion = descripcionRaw || null;
 
         // Imagen
         let imagen_url = fila.imagen_url || fila.imagen || null;
@@ -307,16 +333,24 @@ export default function CargaMasivaProductosPage() {
         }
 
         return {
-          indice: idx + 1,
+          indice: numeroFila,
           sku,
           nombre,
           marca,
           precio: isNaN(precio) ? 0 : precio,
+          precio_anterior,
           stock: isNaN(stock) ? 0 : stock,
-          categoria_id: CATEGORIAS[categoria_id] ? categoria_id : 1,
-          categoria_nombre: CATEGORIAS[categoria_id] || "Desconocida",
+          categoria_id: categoriaResuelta,
+          categoria_nombre:
+            categoriaResuelta !== null && CATEGORIAS_NOMBRE[categoriaResuelta]
+              ? CATEGORIAS_NOMBRE[categoriaResuelta]
+              : valorIngresadoCat || "No encontrada",
+          en_oferta,
           badge,
-          imagen_url: tipoImagen === "url" ? imagen_url : null,
+          activo,
+          icono,
+          descripcion,
+          imagen_url: tipoImagen === "url" && typeof imagen_url === "string" ? imagen_url : null,
           imagen_zip_archivo,
           esValido: errores.length === 0,
           errores,
@@ -436,17 +470,25 @@ export default function CargaMasivaProductosPage() {
           contadorCreados++;
         }
 
-        const registro: any = {
+        const registro: Record<string, unknown> = {
           sku: item.sku,
           nombre: item.nombre,
           marca: item.marca,
           precio: item.precio,
           stock: item.stock,
           categoria_id: item.categoria_id,
+          en_oferta: item.en_oferta,
           badge: item.badge,
-          activo: true,
-          icono: "📦",
+          activo: item.activo,
+          icono: item.icono || "📦",
         };
+
+        if (item.precio_anterior !== null) {
+          registro.precio_anterior = item.precio_anterior;
+        }
+        if (item.descripcion !== null) {
+          registro.descripcion = item.descripcion;
+        }
 
         if (urlFinalImagen) {
           registro.imagen_url = urlFinalImagen;
@@ -620,7 +662,7 @@ export default function CargaMasivaProductosPage() {
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-[#F0F7FD] text-gray-800 border border-[#D6EAF8]"
                 >
                   <span className="font-bold font-mono text-[#1B87C8]">ID {cat.id}:</span>
-                  <span>{cat.emoji || "📦"} {cat.nombre}</span>
+                  <span>{iconoCategoria(cat.emoji)} {cat.nombre}</span>
                 </span>
               ))}
             </div>
@@ -817,8 +859,18 @@ export default function CargaMasivaProductosPage() {
           </div>
 
           {filasInvalidasCount > 0 && (
-            <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm">
-              ⚠️ Se detectaron <strong>{filasInvalidasCount} filas con errores</strong> (marcadas en rojo). Si continúas, únicamente se importarán las <strong>{filasValidasCount} filas válidas</strong> y las defectuosas serán omitidas sin alterar la base de datos.
+            <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm space-y-2">
+              <p>
+                ⚠️ Se detectaron <strong>{filasInvalidasCount} filas con errores</strong> (marcadas en rojo). Si continúas, únicamente se importarán las <strong>{filasValidasCount} filas válidas</strong> y las defectuosas serán omitidas sin alterar la base de datos.
+              </p>
+              <ul className="list-disc pl-5 text-xs space-y-0.5 max-h-32 overflow-y-auto">
+                {filas
+                  .filter((f) => !f.esValido)
+                  .slice(0, 10)
+                  .map((f) => (
+                    <li key={f.indice}>{f.errores.join(" • ")}</li>
+                  ))}
+              </ul>
             </div>
           )}
 
@@ -879,8 +931,8 @@ export default function CargaMasivaProductosPage() {
                       </td>
                       <td className="px-4 py-3 font-semibold text-gray-800">{f.stock}</td>
                       <td className="px-4 py-3 whitespace-nowrap">
-                        <span className="px-2 py-0.5 rounded bg-gray-100 text-gray-700 font-medium">
-                          {f.categoria_nombre} ({f.categoria_id})
+                        <span className={`px-2 py-0.5 rounded font-medium ${f.categoria_id ? "bg-gray-100 text-gray-700" : "bg-red-100 text-red-700"}`}>
+                          {f.categoria_nombre} {f.categoria_id ? `(${f.categoria_id})` : "(Inválida)"}
                         </span>
                       </td>
                       <td className="px-4 py-3 text-gray-500">{f.badge || "—"}</td>

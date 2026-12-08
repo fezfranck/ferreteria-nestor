@@ -1,9 +1,12 @@
 "use client";
-import { useEffect, useState, useMemo } from "react";
+import { Suspense, useCallback, useEffect, useState, useMemo } from "react";
+import { useSearchParams } from "next/navigation";
 import { useCart } from "../context/CartContext";
+import { useCategorias } from "../context/CategoriasContext";
 import { supabase } from "../lib/supabase";
+import { suscribirTablaRealtime } from "../lib/realtimeManager";
 import ProductDetailModal from "../components/ProductDetailModal";
-import { Categoria, CATEGORIAS_DEFAULT, obtenerCategorias } from "../lib/categorias";
+import { iconoCategoria } from "../lib/categorias";
 
 interface Producto {
   id: string;
@@ -14,9 +17,14 @@ interface Producto {
   icono: string;
   imagen_url: string | null;
   badge: string | null;
+  en_oferta?: boolean;
   stock: number;
   categoria_id: number;
 }
+
+const PAGE_SIZE = 24;
+const PRODUCTO_CATALOGO_COLS =
+  "id, nombre, marca, sku, precio, icono, imagen_url, badge, en_oferta, stock, categoria_id";
 
 const ORDENAMIENTO = [
   { value: "default", label: "Más vendidos" },
@@ -25,66 +33,128 @@ const ORDENAMIENTO = [
   { value: "nombre_asc", label: "Nombre A–Z" },
 ];
 
-export default function Productos() {
+function sanitizarBusquedaPostgrest(texto: string): string {
+  return texto.replace(/[,%()]/g, " ").trim();
+}
+
+function ProductosContenido() {
   const { addItem } = useCart();
+  const { categorias, loading: loadingCategorias, error: errorCategorias } = useCategorias();
+  const searchParams = useSearchParams();
+
   const [productos, setProductos] = useState<Producto[]>([]);
-  const [categorias, setCategorias] = useState<Categoria[]>(CATEGORIAS_DEFAULT);
+  const [totalProductos, setTotalProductos] = useState(0);
+  const [pagina, setPagina] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [categoriaActiva, setCategoriaActiva] = useState(0);
+  const [refrescando, setRefrescando] = useState(false);
+  const [errorCarga, setErrorCarga] = useState<string | null>(null);
+  const [categoriaActiva, setCategoriaActiva] = useState<number | "ofertas">(0);
   const [busqueda, setBusqueda] = useState("");
+  const [busquedaDebounced, setBusquedaDebounced] = useState("");
   const [orden, setOrden] = useState("default");
   const [productoSeleccionado, setProductoSeleccionado] = useState<Producto | null>(null);
-
-  useEffect(() => {
-    obtenerCategorias().then(setCategorias);
-  }, []);
 
   const categoriasFiltro = useMemo(() => {
     return [{ id: 0, nombre: "Todos", emoji: "🔍" }, ...categorias];
   }, [categorias]);
 
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      const params = new URLSearchParams(window.location.search);
-      const searchParam = params.get("search");
-      if (searchParam) {
+    const searchParam = searchParams.get("search");
+    const ofertasParam = searchParams.get("ofertas");
+    const catParam = searchParams.get("categoria");
+
+    const t = setTimeout(() => {
+      if (searchParam !== null) {
         setBusqueda(searchParam);
+        setBusquedaDebounced(searchParam);
       }
-    }
-  }, []);
+      if (ofertasParam === "1" || ofertasParam === "true") {
+        setCategoriaActiva("ofertas");
+      } else if (catParam !== null) {
+        const catNum = Number(catParam);
+        setCategoriaActiva(!isNaN(catNum) && catNum > 0 ? catNum : 0);
+      }
+      setPagina(0);
+    }, 0);
+    return () => clearTimeout(t);
+  }, [searchParams]);
+
+  // Debounce de búsqueda para evitar ráfagas de consultas al tipear
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setBusquedaDebounced(busqueda);
+      setPagina(0);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [busqueda]);
+
+  const fetchProductos = useCallback(
+    async (modoSilencioso = false) => {
+      await Promise.resolve();
+      if (modoSilencioso) setRefrescando(true);
+      else setLoading(true);
+
+      try {
+        let query = supabase
+          .from("productos")
+          .select(PRODUCTO_CATALOGO_COLS, { count: "exact" })
+          .eq("activo", true);
+
+        if (categoriaActiva === "ofertas") {
+          query = query.or("en_oferta.eq.true,badge.eq.Oferta");
+        } else if (typeof categoriaActiva === "number" && categoriaActiva > 0) {
+          query = query.eq("categoria_id", categoriaActiva);
+        }
+
+        const qLimpia = sanitizarBusquedaPostgrest(busquedaDebounced);
+        if (qLimpia) {
+          query = query.or(
+            `nombre.ilike.%${qLimpia}%,marca.ilike.%${qLimpia}%,sku.ilike.%${qLimpia}%`
+          );
+        }
+
+        if (orden === "precio_asc") query = query.order("precio", { ascending: true });
+        else if (orden === "precio_desc") query = query.order("precio", { ascending: false });
+        else if (orden === "nombre_asc") query = query.order("nombre", { ascending: true });
+        else query = query.order("id", { ascending: true });
+
+        const desde = pagina * PAGE_SIZE;
+        const hasta = desde + PAGE_SIZE - 1;
+        const { data, count, error } = await query.range(desde, hasta);
+
+        if (error) {
+          setErrorCarga(error.message || "Error al consultar el catálogo");
+        } else {
+          setProductos((data || []) as Producto[]);
+          setTotalProductos(count || 0);
+          setErrorCarga(null);
+        }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : "Error de conexión";
+        setErrorCarga(msg);
+      } finally {
+        setLoading(false);
+        setRefrescando(false);
+      }
+    },
+    [categoriaActiva, busquedaDebounced, orden, pagina]
+  );
 
   useEffect(() => {
-    async function fetchProductos() {
-      const { data, error } = await supabase
-        .from("productos")
-        .select("*")
-        .eq("activo", true);
+    const t = setTimeout(() => {
+      void fetchProductos(false);
+    }, 0);
+    return () => clearTimeout(t);
+  }, [fetchProductos]);
 
-      if (error) {
-        console.error("Error:", error);
-      } else {
-        setProductos(data || []);
-      }
-      setLoading(false);
-    }
-    fetchProductos();
-  }, []);
-
-  const productosFiltrados = productos
-    .filter((p) => {
-      const coincideCategoria = categoriaActiva === 0 || p.categoria_id === categoriaActiva;
-      const coincideBusqueda =
-        p.nombre.toLowerCase().includes(busqueda.toLowerCase()) ||
-        p.marca.toLowerCase().includes(busqueda.toLowerCase()) ||
-        p.sku.toLowerCase().includes(busqueda.toLowerCase());
-      return coincideCategoria && coincideBusqueda;
-    })
-    .sort((a, b) => {
-      if (orden === "precio_asc") return a.precio - b.precio;
-      if (orden === "precio_desc") return b.precio - a.precio;
-      if (orden === "nombre_asc") return a.nombre.localeCompare(b.nombre);
-      return 0;
+  useEffect(() => {
+    return suscribirTablaRealtime("productos", () => {
+      fetchProductos(true);
     });
+  }, [fetchProductos]);
+
+  const totalPaginas = Math.max(1, Math.ceil(totalProductos / PAGE_SIZE));
+  const esEnOferta = (p: Producto) => Boolean(p.en_oferta) || p.badge === "Oferta";
 
   return (
     <main>
@@ -122,7 +192,10 @@ export default function Productos() {
           <div className="flex items-center justify-between gap-4 w-full md:w-auto">
             <select
               value={orden}
-              onChange={(e) => setOrden(e.target.value)}
+              onChange={(e) => {
+                setOrden(e.target.value);
+                setPagina(0);
+              }}
               className="border border-black/10 rounded-full px-4 py-2 text-sm outline-none focus:border-[#1B87C8] bg-white transition-colors flex-1 md:flex-initial"
             >
               {ORDENAMIENTO.map((o) => (
@@ -130,8 +203,9 @@ export default function Productos() {
               ))}
             </select>
 
-            <span className="text-sm text-[#555] flex-shrink-0">
-              <strong>{productosFiltrados.length}</strong> productos
+            <span className="text-sm text-[#555] flex-shrink-0 flex items-center gap-2">
+              {refrescando && <span className="text-xs text-[#1B87C8] animate-pulse">Actualizando...</span>}
+              <span><strong>{totalProductos}</strong> productos</span>
             </span>
           </div>
         </div>
@@ -140,19 +214,47 @@ export default function Productos() {
       {/* CATEGORÍAS */}
       <section className="bg-[#F0F7FD] border-b border-black/8 py-3 px-6 overflow-x-auto">
         <div className="max-w-6xl mx-auto flex gap-2 whitespace-nowrap">
-          {categoriasFiltro.map((cat) => (
-            <button
-              key={cat.id}
-              onClick={() => setCategoriaActiva(cat.id)}
-              className={`font-medium text-sm px-4 py-2 rounded-full transition-all border ${
-                categoriaActiva === cat.id
-                  ? "bg-[#1B87C8] text-white border-[#1B87C8]"
-                  : "bg-white border-black/10 text-[#555] hover:bg-[#1B87C8] hover:text-white hover:border-[#1B87C8]"
-              }`}
-            >
-              {cat.emoji || "📦"} {cat.nombre}
-            </button>
-          ))}
+          <button
+            onClick={() => { setCategoriaActiva(0); setPagina(0); }}
+            className={`font-medium text-sm px-4 py-2 rounded-full transition-all border cursor-pointer ${
+              categoriaActiva === 0
+                ? "bg-[#1B87C8] text-white border-[#1B87C8]"
+                : "bg-white border-black/10 text-[#555] hover:bg-[#1B87C8] hover:text-white hover:border-[#1B87C8]"
+            }`}
+          >
+            🔍 Todos
+          </button>
+          <button
+            onClick={() => { setCategoriaActiva("ofertas"); setPagina(0); }}
+            className={`font-semibold text-sm px-4 py-2 rounded-full transition-all border cursor-pointer ${
+              categoriaActiva === "ofertas"
+                ? "bg-emerald-600 text-white border-emerald-600"
+                : "bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-600 hover:text-white hover:border-emerald-600"
+            }`}
+          >
+            🔥 Ofertas
+          </button>
+          {categoriasFiltro
+            .filter((cat) => cat.id !== 0)
+            .map((cat) => (
+              <button
+                key={cat.id}
+                onClick={() => { setCategoriaActiva(cat.id); setPagina(0); }}
+                className={`font-medium text-sm px-4 py-2 rounded-full transition-all border cursor-pointer ${
+                  categoriaActiva === cat.id
+                    ? "bg-[#1B87C8] text-white border-[#1B87C8]"
+                    : "bg-white border-black/10 text-[#555] hover:bg-[#1B87C8] hover:text-white hover:border-[#1B87C8]"
+                }`}
+              >
+                {iconoCategoria(cat.emoji)} {cat.nombre}
+              </button>
+            ))}
+          {loadingCategorias && categorias.length === 0 && (
+            <span className="text-xs text-[#555] py-2 px-3">Cargando categorías...</span>
+          )}
+          {errorCategorias && (
+            <span className="text-xs text-red-600 py-2 px-3">Error al cargar categorías</span>
+          )}
         </div>
       </section>
 
@@ -168,66 +270,124 @@ export default function Productos() {
             </div>
           )}
 
-          {!loading && productosFiltrados.length === 0 && (
+          {!loading && errorCarga && (
+            <div className="p-8 rounded-2xl bg-red-50 border border-red-200 text-center my-8">
+              <p className="text-sm font-semibold text-red-700 mb-3">
+                ❌ No se pudo cargar el catálogo: {errorCarga}
+              </p>
+              <button
+                type="button"
+                onClick={() => fetchProductos(false)}
+                className="px-6 py-2 rounded-full text-sm font-bold bg-red-600 text-white hover:bg-red-700 transition-colors cursor-pointer"
+              >
+                Reintentar
+              </button>
+            </div>
+          )}
+
+          {!loading && !errorCarga && productos.length === 0 && (
             <div className="text-center py-24 text-gray-400">
               <div className="text-6xl mb-4">🔍</div>
               <p className="font-semibold text-lg">No encontramos productos</p>
               <p className="text-sm mt-2">Probá con otro término o categoría</p>
               <button
-                onClick={() => { setBusqueda(""); setCategoriaActiva(0); }}
-                className="mt-6 bg-[#1B87C8] text-white px-6 py-2 rounded-full text-sm font-semibold hover:bg-[#1569A0] transition-colors"
+                onClick={() => { setBusqueda(""); setBusquedaDebounced(""); setCategoriaActiva(0); setPagina(0); }}
+                className="mt-6 bg-[#1B87C8] text-white px-6 py-2 rounded-full text-sm font-semibold hover:bg-[#1569A0] transition-colors cursor-pointer"
               >
                 Limpiar filtros
               </button>
             </div>
           )}
 
-          {!loading && productosFiltrados.length > 0 && (
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-5">
-              {productosFiltrados.map((p) => (
-                <div
-                  key={p.id}
-                  onClick={() => setProductoSeleccionado(p)}
-                  className="bg-white border border-black/8 rounded-xl overflow-hidden hover:border-[#1B87C8] hover:-translate-y-1 hover:shadow-lg transition-all cursor-pointer relative"
-                >
-                  {p.badge && (
-                    <span className={`absolute top-3 left-3 text-xs font-bold px-3 py-1 rounded-full z-10 ${
-                      p.badge === "Oferta" ? "bg-green-600 text-white" : "bg-yellow-400 text-black"
-                    }`}>
-                      {p.badge}
-                    </span>
-                  )}
-                  <div className="h-44 bg-[#F0F7FD] flex items-center justify-center overflow-hidden">
-                    {p.imagen_url ? (
-                      <img src={p.imagen_url} alt={p.nombre} className="w-full h-full object-cover" />
-                    ) : (
-                      <span className="text-6xl">{p.icono}</span>
+          {!loading && !errorCarga && productos.length > 0 && (
+            <>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-5">
+                {productos.map((p) => {
+                  const enOferta = esEnOferta(p);
+                  const textoBadge = enOferta ? "🔥 Oferta" : p.badge;
+                  return (
+                  <div
+                    key={p.id}
+                    onClick={() => setProductoSeleccionado(p)}
+                    className="bg-white border border-black/8 rounded-xl overflow-hidden hover:border-[#1B87C8] hover:-translate-y-1 hover:shadow-lg transition-all cursor-pointer relative"
+                  >
+                    {textoBadge && (
+                      <span className={`absolute top-3 left-3 text-xs font-bold px-3 py-1 rounded-full z-10 ${
+                        enOferta ? "bg-green-600 text-white" : "bg-yellow-400 text-black"
+                      }`}>
+                        {textoBadge}
+                      </span>
                     )}
+                    <div className="h-44 bg-[#F0F7FD] flex items-center justify-center overflow-hidden">
+                      {p.imagen_url ? (
+                        <img
+                          src={p.imagen_url}
+                          alt={p.nombre}
+                          loading="lazy"
+                          decoding="async"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <span className="text-6xl">{p.icono}</span>
+                      )}
+                    </div>
+                    <div className="p-4">
+                      <div className="text-xs font-semibold text-[#1B87C8] uppercase tracking-wide mb-1">{p.marca}</div>
+                      <div className="font-semibold text-[#1A1A1A] mb-1 text-sm leading-snug">{p.nombre}</div>
+                      <div className="text-xs text-gray-400 mb-3">SKU: {p.sku}</div>
+                      <div className="text-xl font-bold mb-3">${p.precio.toLocaleString("es-AR")}</div>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          addItem({
+                            id: p.sku,
+                            name: p.nombre,
+                            price: p.precio,
+                            brand: p.marca,
+                            icon: p.icono,
+                          });
+                        }}
+                        className="w-full bg-[#1B87C8] hover:bg-[#1569A0] text-white text-sm font-semibold py-2 rounded-lg transition-colors cursor-pointer"
+                      >
+                        🛒 Agregar
+                      </button>
+                    </div>
                   </div>
-                  <div className="p-4">
-                    <div className="text-xs font-semibold text-[#1B87C8] uppercase tracking-wide mb-1">{p.marca}</div>
-                    <div className="font-semibold text-[#1A1A1A] mb-1 text-sm leading-snug">{p.nombre}</div>
-                    <div className="text-xs text-gray-400 mb-3">SKU: {p.sku}</div>
-                    <div className="text-xl font-bold mb-3">${p.precio.toLocaleString("es-AR")}</div>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        addItem({
-                          id: p.sku,
-                          name: p.nombre,
-                          price: p.precio,
-                          brand: p.marca,
-                          icon: p.icono,
-                        });
-                      }}
-                      className="w-full bg-[#1B87C8] hover:bg-[#1569A0] text-white text-sm font-semibold py-2 rounded-lg transition-colors cursor-pointer"
-                    >
-                      🛒 Agregar
-                    </button>
-                  </div>
+                  );
+                })}
+              </div>
+
+              {/* PAGINACIÓN */}
+              {totalPaginas > 1 && (
+                <div className="mt-10 flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    disabled={pagina === 0}
+                    onClick={() => {
+                      setPagina((prev) => Math.max(0, prev - 1));
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
+                    className="px-4 py-2 rounded-full text-sm font-semibold border border-black/10 bg-white text-gray-700 hover:bg-[#F0F7FD] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                  >
+                    ← Anterior
+                  </button>
+                  <span className="text-sm text-gray-600 font-medium px-2">
+                    Página <strong>{pagina + 1}</strong> de <strong>{totalPaginas}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    disabled={pagina + 1 >= totalPaginas}
+                    onClick={() => {
+                      setPagina((prev) => Math.min(totalPaginas - 1, prev + 1));
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
+                    className="px-4 py-2 rounded-full text-sm font-semibold border border-black/10 bg-white text-gray-700 hover:bg-[#F0F7FD] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                  >
+                    Siguiente →
+                  </button>
                 </div>
-              ))}
-            </div>
+              )}
+            </>
           )}
         </div>
       </section>
@@ -239,5 +399,23 @@ export default function Productos() {
         onClose={() => setProductoSeleccionado(null)}
       />
     </main>
+  );
+}
+
+export default function Productos() {
+  return (
+    <Suspense
+      fallback={
+        <div className="max-w-6xl mx-auto px-6 py-20">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-5">
+            {[1, 2, 3, 4].map((i) => (
+              <div key={i} className="bg-gray-100 rounded-xl h-72 animate-pulse" />
+            ))}
+          </div>
+        </div>
+      }
+    >
+      <ProductosContenido />
+    </Suspense>
   );
 }

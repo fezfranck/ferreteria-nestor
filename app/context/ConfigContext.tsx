@@ -1,6 +1,7 @@
 "use client";
 import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
 import { supabase } from "../lib/supabase";
+import { suscribirTablaRealtime } from "../lib/realtimeManager";
 
 export interface HorariosConfig {
   dias_semana: string;
@@ -51,11 +52,7 @@ export const CONFIG_DEFAULTS: SiteConfig = {
     sabados: "Sáb 8:00–13:00",
     domingos: "Cerrado",
   },
-  redes_sociales: [
-    { id: "fb", red: "Facebook", url: "https://facebook.com", icono: "f", activo: true },
-    { id: "ig", red: "Instagram", url: "https://instagram.com", icono: "ig", activo: true },
-    { id: "wa", red: "WhatsApp", url: "https://wa.me/5493425128458", icono: "wa", activo: true },
-  ],
+  redes_sociales: [],
   accesos_rapidos: [
     {
       id: "def-1",
@@ -95,6 +92,7 @@ export const CONFIG_DEFAULTS: SiteConfig = {
 interface ConfigContextType {
   config: SiteConfig;
   loading: boolean;
+  error: string | null;
   refreshConfig: () => Promise<void>;
 }
 
@@ -103,16 +101,17 @@ const ConfigContext = createContext<ConfigContextType | null>(null);
 export function ConfigProvider({ children }: { children: React.ReactNode }) {
   const [config, setConfig] = useState<SiteConfig>(CONFIG_DEFAULTS);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   const fetchConfig = useCallback(async () => {
     try {
-      const { data, error } = await supabase
+      const { data, error: dbError } = await supabase
         .from("configuracion")
         .select("*")
         .eq("id", 1)
         .single();
 
-      if (!error && data) {
+      if (!dbError && data) {
         setConfig({
           descuento_porcentaje: typeof data.descuento_porcentaje === "number" ? data.descuento_porcentaje : CONFIG_DEFAULTS.descuento_porcentaje,
           costo_envio: typeof data.costo_envio === "number" ? data.costo_envio : CONFIG_DEFAULTS.costo_envio,
@@ -122,23 +121,41 @@ export function ConfigProvider({ children }: { children: React.ReactNode }) {
           email_contacto: data.email_contacto || CONFIG_DEFAULTS.email_contacto,
           direccion: data.direccion || CONFIG_DEFAULTS.direccion,
           horarios: data.horarios && typeof data.horarios === "object" ? { ...CONFIG_DEFAULTS.horarios, ...data.horarios } : CONFIG_DEFAULTS.horarios,
-          redes_sociales: Array.isArray(data.redes_sociales) && data.redes_sociales.length > 0 ? data.redes_sociales : CONFIG_DEFAULTS.redes_sociales,
+          redes_sociales: Array.isArray(data.redes_sociales) ? data.redes_sociales : [],
           accesos_rapidos: Array.isArray(data.accesos_rapidos) && data.accesos_rapidos.length > 0 ? data.accesos_rapidos : CONFIG_DEFAULTS.accesos_rapidos,
         });
+        setError(null);
+      } else if (dbError) {
+        setError(dbError.message);
       }
-    } catch (err) {
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Error de conexión";
       console.warn("Aviso al cargar configuración centralizada, usando valores por defecto:", err);
+      setError(msg);
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchConfig();
+    const t = setTimeout(() => {
+      void fetchConfig();
+    }, 0);
+    const unsubscribe = suscribirTablaRealtime(
+      "configuracion",
+      () => {
+        void fetchConfig();
+      },
+      "id=eq.1"
+    );
+    return () => {
+      clearTimeout(t);
+      unsubscribe();
+    };
   }, [fetchConfig]);
 
   return (
-    <ConfigContext.Provider value={{ config, loading, refreshConfig: fetchConfig }}>
+    <ConfigContext.Provider value={{ config, loading, error, refreshConfig: fetchConfig }}>
       {children}
     </ConfigContext.Provider>
   );

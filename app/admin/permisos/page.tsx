@@ -32,7 +32,6 @@ const PERMISOS_INICIALES: Permiso[] = [
   { id: "usr_gestionar", nombre: "Crear, editar o suspender usuarios", categoria: "Seguridad y Usuarios", rolesPermitidos: ["superadmin"] },
 
   // Sistema
-  { id: "sys_erpsync", nombre: "Forzar sincronización con DUX ERP", categoria: "Configuración del Sistema", rolesPermitidos: ["superadmin"] },
   { id: "sys_config", nombre: "Configuración general de la tienda", categoria: "Configuración del Sistema", rolesPermitidos: ["superadmin"] },
 ];
 

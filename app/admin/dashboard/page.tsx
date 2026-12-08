@@ -369,7 +369,7 @@ export default function Dashboard() {
     { texto: "Nuevo pedido recibido", tiempo: "Hace 5 min", icon: "🛒" },
     { texto: "Producto actualizado: Disyuntor 20A", tiempo: "Hace 1 hora", icon: "📦" },
     { texto: "Usuario nuevo registrado", tiempo: "Hace 2 horas", icon: "👤" },
-    { texto: "Stock actualizado desde DUX", tiempo: "Hace 3 horas", icon: "🔗" },
+    { texto: "Stock del catálogo actualizado", tiempo: "Hace 3 horas", icon: "📦" },
   ];
 
   return (
