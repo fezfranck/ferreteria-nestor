@@ -29,6 +29,7 @@ export interface AccesoRapidoConfig {
 export interface SiteConfig {
   descuento_porcentaje: number;
   costo_envio: number;
+  envio_domicilio_habilitado: boolean;
   formas_pago: string[];
   telefono: string;
   whatsapp_contacto: string;
@@ -42,6 +43,7 @@ export interface SiteConfig {
 export const CONFIG_DEFAULTS: SiteConfig = {
   descuento_porcentaje: 30,
   costo_envio: 0,
+  envio_domicilio_habilitado: true,
   formas_pago: ["Efectivo", "Transferencia bancaria"],
   telefono: "(0342) 5128458",
   whatsapp_contacto: "3425128458",
@@ -115,6 +117,8 @@ export function ConfigProvider({ children }: { children: React.ReactNode }) {
         setConfig({
           descuento_porcentaje: typeof data.descuento_porcentaje === "number" ? data.descuento_porcentaje : CONFIG_DEFAULTS.descuento_porcentaje,
           costo_envio: typeof data.costo_envio === "number" ? data.costo_envio : CONFIG_DEFAULTS.costo_envio,
+          // Si la columna aún no existe (migración sin ejecutar) queda habilitado.
+          envio_domicilio_habilitado: data.envio_domicilio_habilitado !== false,
           formas_pago: Array.isArray(data.formas_pago) && data.formas_pago.length > 0 ? data.formas_pago : CONFIG_DEFAULTS.formas_pago,
           telefono: data.telefono || CONFIG_DEFAULTS.telefono,
           whatsapp_contacto: data.whatsapp_contacto || CONFIG_DEFAULTS.whatsapp_contacto,

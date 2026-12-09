@@ -41,6 +41,7 @@ export default function AdminConfiguracion() {
   // 1. Tienda y Ventas
   const [descuento, setDescuento] = useState(30);
   const [costoEnvio, setCostoEnvio] = useState(0);
+  const [envioDomicilioHabilitado, setEnvioDomicilioHabilitado] = useState(true);
   const [formasPago, setFormasPago] = useState<string[]>([]);
   const [nuevaFormaPago, setNuevaFormaPago] = useState("");
 
@@ -83,6 +84,7 @@ export default function AdminConfiguracion() {
         if (!error && data) {
           setDescuento(data.descuento_porcentaje ?? CONFIG_DEFAULTS.descuento_porcentaje);
           setCostoEnvio(data.costo_envio ?? CONFIG_DEFAULTS.costo_envio);
+          setEnvioDomicilioHabilitado(data.envio_domicilio_habilitado !== false);
           setFormasPago(Array.isArray(data.formas_pago) ? data.formas_pago : CONFIG_DEFAULTS.formas_pago);
           setTelefono(data.telefono || CONFIG_DEFAULTS.telefono);
           setWhatsappContacto(data.whatsapp_contacto || CONFIG_DEFAULTS.whatsapp_contacto);
@@ -228,6 +230,7 @@ export default function AdminConfiguracion() {
 
     if (user?.rol === "superadmin") {
       payload.costo_envio = Number(costoEnvio) || 0;
+      payload.envio_domicilio_habilitado = envioDomicilioHabilitado;
       payload.formas_pago = formasPago;
       payload.telefono = telefono.trim();
       payload.whatsapp_contacto = whatsappContacto.trim();
@@ -369,6 +372,33 @@ export default function AdminConfiguracion() {
             {user?.rol === "superadmin" && (
               <>
                 <div className="border-t border-black/5 pt-4">
+                  <label className={labelStyle}>Envío a domicilio</label>
+                  <p className="text-xs text-gray-400 mb-2">
+                    Si lo desactivás, los clientes solo podrán elegir retiro en el local al comprar.
+                  </p>
+                  <label className="inline-flex items-center gap-3 cursor-pointer select-none">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={envioDomicilioHabilitado}
+                      onClick={() => setEnvioDomicilioHabilitado((v) => !v)}
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                        envioDomicilioHabilitado ? "bg-[#38A169]" : "bg-gray-300"
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                          envioDomicilioHabilitado ? "translate-x-5" : "translate-x-0.5"
+                        }`}
+                      />
+                    </button>
+                    <span className={`text-sm font-bold ${envioDomicilioHabilitado ? "text-[#38A169]" : "text-gray-500"}`}>
+                      {envioDomicilioHabilitado ? "Habilitado" : "Deshabilitado (solo retiro en el local)"}
+                    </span>
+                  </label>
+                </div>
+
+                <div className={`border-t border-black/5 pt-4 ${envioDomicilioHabilitado ? "" : "opacity-50"}`}>
                   <label className={labelStyle}>Costo fijo de envío a domicilio ($)</label>
                   <p className="text-xs text-gray-400 mb-2">Se sumará automáticamente en el checkout para entrega a domicilio.</p>
                   <div className="w-48">

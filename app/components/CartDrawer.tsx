@@ -51,6 +51,7 @@ export default function CartDrawer({ isOpen, onClose }: Props) {
 
   // Estados para método de entrega, resumen y pagos
   const costoEnvioConfig = config.costo_envio ?? 0;
+  const envioDomicilioHabilitado = config.envio_domicilio_habilitado !== false;
   const formasPagoConfig = config.formas_pago && config.formas_pago.length > 0 ? config.formas_pago : ["Efectivo", "Transferencia bancaria"];
   const [mostrarMetodoEntrega, setMostrarMetodoEntrega] = useState(false);
   const [metodoEntrega, setMetodoEntrega] = useState<"domicilio" | "retiro" | null>(null);
@@ -64,6 +65,17 @@ export default function CartDrawer({ isOpen, onClose }: Props) {
   }, [formasPagoConfig, formaPago]);
 
   async function procesarCompra(nombre: string, email: string, telefono: string, direccionEnvio: Direccion | null, userId: string | null = null) {
+    // El superadmin pudo desactivar el envío mientras el cliente estaba en el checkout.
+    if (metodoEntrega === "domicilio" && !envioDomicilioHabilitado) {
+      setErrorForm("El envío a domicilio no está disponible en este momento. Elegí retiro en el local.");
+      setMostrarResumen(false);
+      setMostrarFormDireccion(false);
+      setMetodoEntrega("retiro");
+      setDireccion(null);
+      setMostrarMetodoEntrega(true);
+      return;
+    }
+
     setComprando(true);
     setErrorForm("");
 
@@ -155,6 +167,7 @@ export default function CartDrawer({ isOpen, onClose }: Props) {
   function handleFinalizarClick() {
     if (user) {
       // Usuario logueado: directo al paso de método de entrega
+      if (!envioDomicilioHabilitado) setMetodoEntrega("retiro");
       setMostrarMetodoEntrega(true);
     } else {
       // Invitado: primero pedimos datos de contacto
@@ -176,6 +189,7 @@ export default function CartDrawer({ isOpen, onClose }: Props) {
     setErrorForm("");
     setInvitadoTelefono(valTel.limpio || invitadoTelefono.trim());
     setMostrarFormInvitado(false);
+    if (!envioDomicilioHabilitado) setMetodoEntrega("retiro");
     setMostrarMetodoEntrega(true);
   }
 
@@ -518,19 +532,32 @@ export default function CartDrawer({ isOpen, onClose }: Props) {
 
               <div className="flex flex-col gap-3">
                 {/* Opción Domicilio */}
-                <div
-                  className={metodoEntrega === "domicilio" ? "flex flex-col items-center gap-2 p-4 rounded-xl border-2 border-[#1B87C8] bg-[#F0F7FD] cursor-pointer text-center transition-all w-full" : "flex flex-col items-center gap-2 p-4 rounded-xl border border-black/10 hover:border-black/20 cursor-pointer text-center transition-all w-full"}
-                  onClick={() => setMetodoEntrega("domicilio")}
-                >
-                  <span className="text-3xl">🚚</span>
-                  <div>
-                    <div className="font-bold text-sm text-gray-900">Envío a domicilio</div>
-                    <div className="text-xs text-gray-500">Recibí el pedido en tu puerta.</div>
-                    <div className="text-xs font-bold text-[#1B87C8] mt-1">
-                      Costo: ${costoEnvioConfig.toLocaleString("es-AR")}
+                {envioDomicilioHabilitado ? (
+                  <div
+                    className={metodoEntrega === "domicilio" ? "flex flex-col items-center gap-2 p-4 rounded-xl border-2 border-[#1B87C8] bg-[#F0F7FD] cursor-pointer text-center transition-all w-full" : "flex flex-col items-center gap-2 p-4 rounded-xl border border-black/10 hover:border-black/20 cursor-pointer text-center transition-all w-full"}
+                    onClick={() => setMetodoEntrega("domicilio")}
+                  >
+                    <span className="text-3xl">🚚</span>
+                    <div>
+                      <div className="font-bold text-sm text-gray-900">Envío a domicilio</div>
+                      <div className="text-xs text-gray-500">Recibí el pedido en tu puerta.</div>
+                      <div className="text-xs font-bold text-[#1B87C8] mt-1">
+                        Costo: ${costoEnvioConfig.toLocaleString("es-AR")}
+                      </div>
                     </div>
                   </div>
-                </div>
+                ) : (
+                  <div
+                    aria-disabled="true"
+                    className="flex flex-col items-center gap-2 p-4 rounded-xl border border-dashed border-black/10 bg-gray-50 text-center w-full opacity-60 cursor-not-allowed"
+                  >
+                    <span className="text-3xl grayscale">🚚</span>
+                    <div>
+                      <div className="font-bold text-sm text-gray-500">Envío a domicilio</div>
+                      <div className="text-xs text-gray-500">No disponible por el momento.</div>
+                    </div>
+                  </div>
+                )}
 
                 {/* Opción Retiro */}
                 <div
@@ -547,6 +574,12 @@ export default function CartDrawer({ isOpen, onClose }: Props) {
                   </div>
                 </div>
               </div>
+
+              {errorForm && (
+                <div className="bg-red-50 text-red-600 border border-red-100 text-xs px-3 py-2.5 rounded-lg">
+                  ❌ {errorForm}
+                </div>
+              )}
 
               <div className="flex gap-3 mt-2">
                 <button
@@ -565,8 +598,9 @@ export default function CartDrawer({ isOpen, onClose }: Props) {
                 </button>
                 <button
                   type="button"
-                  disabled={!metodoEntrega}
+                  disabled={!metodoEntrega || (metodoEntrega === "domicilio" && !envioDomicilioHabilitado)}
                   onClick={() => {
+                    if (metodoEntrega === "domicilio" && !envioDomicilioHabilitado) return;
                     setMostrarMetodoEntrega(false);
                     if (metodoEntrega === "domicilio") {
                       setMostrarFormDireccion(true);

@@ -47,6 +47,9 @@ export async function PATCH(request: Request) {
     // Campos institucionales y avanzados: exclusivamente superadmin
     if (auth.rol === "superadmin") {
       if (body.costo_envio !== undefined) payload.costo_envio = Number(body.costo_envio) || 0;
+      if (typeof body.envio_domicilio_habilitado === "boolean") {
+        payload.envio_domicilio_habilitado = body.envio_domicilio_habilitado;
+      }
       if (Array.isArray(body.formas_pago)) payload.formas_pago = body.formas_pago;
       if (typeof body.telefono === "string") payload.telefono = body.telefono.trim();
       if (typeof body.whatsapp_contacto === "string") payload.whatsapp_contacto = body.whatsapp_contacto.trim();
@@ -67,6 +70,7 @@ export async function PATCH(request: Request) {
     } else {
       const camposSoloSuperadmin = [
         "costo_envio",
+        "envio_domicilio_habilitado",
         "formas_pago",
         "telefono",
         "whatsapp_contacto",
