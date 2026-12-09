@@ -9,6 +9,8 @@ import ProductDetailModal from "./components/ProductDetailModal";
 import { useConfig } from "./context/ConfigContext";
 import { useCategorias } from "./context/CategoriasContext";
 import { iconoCategoria } from "./lib/categorias";
+import PrecioProducto from "./components/PrecioProducto";
+import { colsProductoPublicas, esErrorFaltaPrecioAnterior } from "./lib/productos";
 
 interface Producto {
   id: string;
@@ -22,10 +24,8 @@ interface Producto {
   en_oferta?: boolean;
   stock: number;
   categoria_id?: number;
+  precio_anterior?: number | null;
 }
-
-const PRODUCTO_PUBLIC_COLS =
-  "id, nombre, marca, sku, precio, icono, imagen_url, badge, en_oferta, stock, categoria_id";
 
 function esEnOferta(p: Producto): boolean {
   return Boolean(p.en_oferta) || p.badge === "Oferta";
@@ -46,38 +46,45 @@ export default function Home() {
 
   const fetchProductos = useCallback(async () => {
     try {
-      let queryDestacados = supabase
-        .from("productos")
-        .select(PRODUCTO_PUBLIC_COLS)
-        .eq("activo", true)
-        .order("id", { ascending: true })
-        .limit(8);
+      const consultar = () => {
+        let queryDestacados = supabase
+          .from("productos")
+          .select(colsProductoPublicas())
+          .eq("activo", true)
+          .order("id", { ascending: true })
+          .limit(8);
 
-      if (categoriaActiva === "ofertas") {
-        queryDestacados = queryDestacados.or("en_oferta.eq.true,badge.eq.Oferta");
-      } else if (typeof categoriaActiva === "number") {
-        queryDestacados = queryDestacados.eq("categoria_id", categoriaActiva);
+        if (categoriaActiva === "ofertas") {
+          queryDestacados = queryDestacados.or("en_oferta.eq.true,badge.eq.Oferta");
+        } else if (typeof categoriaActiva === "number") {
+          queryDestacados = queryDestacados.eq("categoria_id", categoriaActiva);
+        }
+
+        const queryOfertas = supabase
+          .from("productos")
+          .select(colsProductoPublicas())
+          .eq("activo", true)
+          .or("en_oferta.eq.true,badge.eq.Oferta")
+          .order("id", { ascending: true })
+          .limit(4);
+
+        return Promise.all([queryDestacados, queryOfertas]);
+      };
+
+      let [resDest, resOfer] = await consultar();
+      if (esErrorFaltaPrecioAnterior(resDest.error) || esErrorFaltaPrecioAnterior(resOfer.error)) {
+        [resDest, resOfer] = await consultar();
       }
-
-      const queryOfertas = supabase
-        .from("productos")
-        .select(PRODUCTO_PUBLIC_COLS)
-        .eq("activo", true)
-        .or("en_oferta.eq.true,badge.eq.Oferta")
-        .order("id", { ascending: true })
-        .limit(4);
-
-      const [resDest, resOfer] = await Promise.all([queryDestacados, queryOfertas]);
 
       if (resDest.error) {
         setErrorCarga(resDest.error.message || "Error al cargar productos");
       } else {
-        setProductos((resDest.data || []) as Producto[]);
+        setProductos((resDest.data || []) as unknown as Producto[]);
         setErrorCarga(null);
       }
 
       if (!resOfer.error) {
-        setProductosOferta((resOfer.data || []) as Producto[]);
+        setProductosOferta((resOfer.data || []) as unknown as Producto[]);
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Error de conexión";
@@ -124,7 +131,7 @@ export default function Home() {
             TODO PARA<br />TU <span style={{ color: "#F5A623" }}>OBRA Y HOGAR</span>
           </h1>
           <p className="text-white/70 text-lg mb-8 max-w-lg">
-            Herramientas, materiales y soluciones profesionales para construcción, industria y mantenimiento. Más de 15.000 productos disponibles.
+            {config.texto_portada}
           </p>
           <div className="flex gap-4 flex-wrap">
             <Link
@@ -314,8 +321,8 @@ export default function Home() {
                       <div className="text-xs font-semibold uppercase tracking-wide mb-1 text-primary">{p.marca}</div>
                       <div className="font-semibold text-sm leading-snug mb-1 text-[#1A1A1A]">{p.nombre}</div>
                       <div className="text-xs mb-3 text-gray-400">SKU: {p.sku}</div>
-                      <div className="font-black text-xl mb-3">
-                        ${p.precio.toLocaleString("es-AR")}
+                      <div className="mb-3">
+                        <PrecioProducto precio={p.precio} precioAnterior={p.precio_anterior} className="font-black text-xl" />
                       </div>
                       <button
                         onClick={(e) => {
@@ -375,8 +382,12 @@ export default function Home() {
                       <div className="text-xs font-semibold uppercase tracking-wide mb-1 text-primary">{p.marca}</div>
                       <div className="font-semibold text-sm leading-snug mb-1 text-[#1A1A1A]">{p.nombre}</div>
                       <div className="text-xs mb-3 text-gray-400">SKU: {p.sku}</div>
-                      <div className="font-black text-xl mb-3 text-emerald-700">
-                        ${p.precio.toLocaleString("es-AR")}
+                      <div className="mb-3">
+                        <PrecioProducto
+                          precio={p.precio}
+                          precioAnterior={p.precio_anterior}
+                          className="font-black text-xl text-emerald-700"
+                        />
                       </div>
                       <button
                         onClick={(e) => {

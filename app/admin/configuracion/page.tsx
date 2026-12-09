@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../context/AuthContext";
 import {
@@ -62,6 +62,17 @@ export default function AdminConfiguracion() {
 
   // 5. Accesos rápidos
   const [accesosRapidos, setAccesosRapidos] = useState<AccesoRapidoConfig[]>([]);
+
+  // Textos de la tienda y marcas del filtro (superadmin)
+  const [textoCatalogo, setTextoCatalogo] = useState("");
+  const [textoPortada, setTextoPortada] = useState("");
+  const [marcasFiltro, setMarcasFiltro] = useState<string[]>([]);
+  const [modoMarcas, setModoMarcas] = useState<"todas" | "elegidas">("todas");
+  // Valores tal como vinieron de la base, para enviar solo lo que cambió.
+  const [textosOriginales, setTextosOriginales] = useState({ catalogo: "", portada: "", marcas: "[]" });
+  const [marcasCatalogo, setMarcasCatalogo] = useState<{ marca: string; cantidad: number }[]>([]);
+  const [cargandoMarcas, setCargandoMarcas] = useState(false);
+  const [buscarMarca, setBuscarMarca] = useState("");
   const [nuevoAccesoEtiqueta, setNuevoAccesoEtiqueta] = useState("");
   const [nuevoAccesoIcono, setNuevoAccesoIcono] = useState("📌");
   const [nuevoAccesoUrl, setNuevoAccesoUrl] = useState("");
@@ -93,6 +104,20 @@ export default function AdminConfiguracion() {
           setHorarios(data.horarios && typeof data.horarios === "object" ? { ...CONFIG_DEFAULTS.horarios, ...data.horarios } : CONFIG_DEFAULTS.horarios);
           setRedesSociales(normalizarRedesSociales(data.redes_sociales));
           setAccesosRapidos(Array.isArray(data.accesos_rapidos) && data.accesos_rapidos.length > 0 ? data.accesos_rapidos : CONFIG_DEFAULTS.accesos_rapidos);
+          const catalogo = typeof data.texto_catalogo === "string" ? data.texto_catalogo : "";
+          const portada = typeof data.texto_portada === "string" ? data.texto_portada : "";
+          const marcas: string[] = Array.isArray(data.marcas_filtro)
+            ? data.marcas_filtro.filter((m: unknown): m is string => typeof m === "string")
+            : [];
+          setTextoCatalogo(catalogo || CONFIG_DEFAULTS.texto_catalogo);
+          setTextoPortada(portada || CONFIG_DEFAULTS.texto_portada);
+          setMarcasFiltro(marcas);
+          setModoMarcas(marcas.length > 0 ? "elegidas" : "todas");
+          setTextosOriginales({
+            catalogo: catalogo || CONFIG_DEFAULTS.texto_catalogo,
+            portada: portada || CONFIG_DEFAULTS.texto_portada,
+            marcas: JSON.stringify(marcas),
+          });
         }
       } catch (err) {
         console.error("Error al cargar configuración:", err);
@@ -102,6 +127,60 @@ export default function AdminConfiguracion() {
     }
     fetchConfig();
   }, []);
+
+  // Marcas existentes en el catálogo (para elegir cuáles mostrar en el filtro)
+  useEffect(() => {
+    if (user?.rol !== "superadmin") return;
+    let cancelado = false;
+    async function cargarMarcas() {
+      setCargandoMarcas(true);
+      try {
+        const conteo = new Map<string, number>();
+        const lote = 1000;
+        for (let desde = 0; desde < 50000; desde += lote) {
+          const { data, error } = await supabase
+            .from("productos")
+            .select("marca")
+            .eq("activo", true)
+            .order("id")
+            .range(desde, desde + lote - 1);
+          if (error || !data) break;
+          (data as { marca: string | null }[]).forEach(({ marca }) => {
+            const m = (marca || "").trim();
+            if (m) conteo.set(m, (conteo.get(m) || 0) + 1);
+          });
+          if (data.length < lote) break;
+        }
+        if (!cancelado) {
+          setMarcasCatalogo(
+            Array.from(conteo, ([marca, cantidad]) => ({ marca, cantidad })).sort((a, b) =>
+              a.marca.localeCompare(b.marca, "es")
+            )
+          );
+        }
+      } finally {
+        if (!cancelado) setCargandoMarcas(false);
+      }
+    }
+    void cargarMarcas();
+    return () => {
+      cancelado = true;
+    };
+  }, [user?.rol]);
+
+  // Marcas elegidas que ya no tienen productos activos también se listan, para poder quitarlas.
+  const marcasListado = useMemo(() => {
+    const existentes = new Set(marcasCatalogo.map((m) => m.marca));
+    const huerfanas = marcasFiltro
+      .filter((m) => !existentes.has(m))
+      .map((marca) => ({ marca, cantidad: 0 }));
+    const termino = buscarMarca.trim().toLowerCase();
+    return [...marcasCatalogo, ...huerfanas].filter((m) => m.marca.toLowerCase().includes(termino));
+  }, [marcasCatalogo, marcasFiltro, buscarMarca]);
+
+  function alternarMarcaFiltro(marca: string) {
+    setMarcasFiltro((prev) => (prev.includes(marca) ? prev.filter((m) => m !== marca) : [...prev, marca]));
+  }
 
   // Handlers para formas de pago
   const agregarFormaPago = () => {
@@ -238,6 +317,26 @@ export default function AdminConfiguracion() {
       payload.direccion = direccion.trim();
       payload.horarios = horarios;
       payload.accesos_rapidos = accesosRapidos;
+
+      // Se envían solo si cambiaron, así guardar no falla si la migración de
+      // textos/marcas todavía no se ejecutó en Supabase.
+      if (textoCatalogo.trim() !== textosOriginales.catalogo) {
+        payload.texto_catalogo =
+          textoCatalogo.trim() === CONFIG_DEFAULTS.texto_catalogo ? null : textoCatalogo.trim();
+      }
+      if (textoPortada.trim() !== textosOriginales.portada) {
+        payload.texto_portada =
+          textoPortada.trim() === CONFIG_DEFAULTS.texto_portada ? null : textoPortada.trim();
+      }
+      const marcasAGuardar = modoMarcas === "elegidas" ? marcasFiltro : [];
+      if (modoMarcas === "elegidas" && marcasFiltro.length === 0) {
+        setMensaje({ tipo: "error", texto: "Elegí al menos una marca para el filtro, o marcá \"Todas las marcas\"." });
+        setGuardando(false);
+        return;
+      }
+      if (JSON.stringify(marcasAGuardar) !== textosOriginales.marcas) {
+        payload.marcas_filtro = marcasAGuardar.length > 0 ? marcasAGuardar : null;
+      }
     }
 
     try {
@@ -266,6 +365,13 @@ export default function AdminConfiguracion() {
         });
       } else {
         setMensaje({ tipo: "ok", texto: "¡Configuración actualizada y sincronizada en toda la web correctamente!" });
+        if (user?.rol === "superadmin") {
+          setTextosOriginales({
+            catalogo: textoCatalogo.trim(),
+            portada: textoPortada.trim(),
+            marcas: JSON.stringify(modoMarcas === "elegidas" ? marcasFiltro : []),
+          });
+        }
         await refreshConfig();
       }
     } catch (err: unknown) {
@@ -459,6 +565,130 @@ export default function AdminConfiguracion() {
               </>
             )}
           </div>
+
+          {/* SECCIÓN: TEXTOS Y FILTROS DE LA TIENDA (SOLO SUPERADMIN) */}
+          {user?.rol === "superadmin" && (
+            <div className="bg-white rounded-2xl p-6 border border-black/8 shadow-xs flex flex-col gap-5">
+              <div className="flex items-center gap-2 border-b border-black/8 pb-3">
+                <span className="text-xl">🛍️</span>
+                <h3 className="font-black text-lg uppercase text-gray-900" style={{ fontFamily: "'Barlow Condensed', sans-serif" }}>
+                  Textos y Filtros de la Tienda
+                </h3>
+              </div>
+
+              <div>
+                <label className={labelStyle}>Texto de la página Productos</label>
+                <p className="text-xs text-gray-400 mb-2">Aparece debajo de &quot;Catálogo de Productos&quot;.</p>
+                <input
+                  type="text"
+                  maxLength={300}
+                  value={textoCatalogo}
+                  onChange={(e) => setTextoCatalogo(e.target.value)}
+                  style={inputStyle}
+                  placeholder={CONFIG_DEFAULTS.texto_catalogo}
+                />
+              </div>
+
+              <div>
+                <label className={labelStyle}>Texto de la portada</label>
+                <p className="text-xs text-gray-400 mb-2">Aparece debajo de &quot;Todo para tu obra y hogar&quot; en la página de inicio.</p>
+                <textarea
+                  maxLength={300}
+                  rows={2}
+                  value={textoPortada}
+                  onChange={(e) => setTextoPortada(e.target.value)}
+                  style={{ ...inputStyle, resize: "vertical" }}
+                  placeholder={CONFIG_DEFAULTS.texto_portada}
+                />
+              </div>
+
+              <div className="border-t border-black/5 pt-4">
+                <label className={labelStyle}>Marcas en el filtro de búsqueda</label>
+                <p className="text-xs text-gray-400 mb-3">
+                  Elegí qué marcas pueden filtrar los clientes en la página Productos.
+                </p>
+                <div className="flex flex-col sm:flex-row gap-2 mb-3">
+                  <label className={`flex-1 flex items-start gap-2 p-3 rounded-xl border cursor-pointer ${modoMarcas === "todas" ? "border-[#1B87C8] bg-[#F0F7FD]" : "border-black/10"}`}>
+                    <input
+                      type="radio"
+                      name="modo-marcas"
+                      checked={modoMarcas === "todas"}
+                      onChange={() => setModoMarcas("todas")}
+                      className="mt-0.5 accent-[#1B87C8]"
+                    />
+                    <span>
+                      <span className="block text-sm font-bold text-gray-900">Todas las marcas</span>
+                      <span className="block text-xs text-gray-500">Se muestran automáticamente las de los productos activos.</span>
+                    </span>
+                  </label>
+                  <label className={`flex-1 flex items-start gap-2 p-3 rounded-xl border cursor-pointer ${modoMarcas === "elegidas" ? "border-[#1B87C8] bg-[#F0F7FD]" : "border-black/10"}`}>
+                    <input
+                      type="radio"
+                      name="modo-marcas"
+                      checked={modoMarcas === "elegidas"}
+                      onChange={() => setModoMarcas("elegidas")}
+                      className="mt-0.5 accent-[#1B87C8]"
+                    />
+                    <span>
+                      <span className="block text-sm font-bold text-gray-900">Solo las que elija</span>
+                      <span className="block text-xs text-gray-500">Las demás no aparecen como filtro.</span>
+                    </span>
+                  </label>
+                </div>
+
+                {modoMarcas === "elegidas" && (
+                  <div className="flex flex-col gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        placeholder="Buscar marca..."
+                        value={buscarMarca}
+                        onChange={(e) => setBuscarMarca(e.target.value)}
+                        style={{ ...inputStyle, width: "auto", flex: 1, minWidth: 160 }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setMarcasFiltro(marcasCatalogo.map((m) => m.marca))}
+                        className="text-xs font-semibold text-[#1B87C8] hover:underline"
+                      >
+                        Seleccionar todas
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMarcasFiltro([])}
+                        className="text-xs font-semibold text-gray-500 hover:underline"
+                      >
+                        Ninguna
+                      </button>
+                    </div>
+                    <p className="text-xs text-gray-500">
+                      <strong>{marcasFiltro.length}</strong> de {marcasCatalogo.length} marcas seleccionadas
+                    </p>
+                    <div className="max-h-64 overflow-y-auto rounded-xl border border-black/8 p-3 grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5">
+                      {cargandoMarcas && <span className="text-xs text-gray-400">Cargando marcas...</span>}
+                      {!cargandoMarcas && marcasListado.length === 0 && (
+                        <span className="text-xs text-gray-400">No hay marcas que coincidan.</span>
+                      )}
+                      {marcasListado.map(({ marca, cantidad }) => (
+                        <label key={marca} className="flex items-center gap-2 text-sm text-gray-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={marcasFiltro.includes(marca)}
+                            onChange={() => alternarMarcaFiltro(marca)}
+                            className="accent-[#1B87C8] h-4 w-4"
+                          />
+                          <span className="flex-1 truncate">{marca}</span>
+                          <span className={`text-xs ${cantidad === 0 ? "text-amber-600" : "text-gray-400"}`}>
+                            {cantidad === 0 ? "sin productos" : cantidad}
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* SECCIÓN 2: DATOS DE CONTACTO (SOLO SUPERADMIN) */}
           {user?.rol === "superadmin" && (

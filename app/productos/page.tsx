@@ -3,10 +3,13 @@ import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCart } from "../context/CartContext";
 import { useCategorias } from "../context/CategoriasContext";
+import { useConfig } from "../context/ConfigContext";
 import { supabase } from "../lib/supabase";
 import { suscribirTablaRealtime } from "../lib/realtimeManager";
 import ProductDetailModal from "../components/ProductDetailModal";
 import { iconoCategoria } from "../lib/categorias";
+import PrecioProducto from "../components/PrecioProducto";
+import { colsProductoPublicas, esErrorFaltaPrecioAnterior, formatoPrecio } from "../lib/productos";
 
 interface Producto {
   id: string;
@@ -20,11 +23,10 @@ interface Producto {
   en_oferta?: boolean;
   stock: number;
   categoria_id: number;
+  precio_anterior?: number | null;
 }
 
 const PAGE_SIZE = 24;
-const PRODUCTO_CATALOGO_COLS =
-  "id, nombre, marca, sku, precio, icono, imagen_url, badge, en_oferta, stock, categoria_id";
 
 const ORDENAMIENTO = [
   { value: "recomendados", label: "Recomendados" },
@@ -102,13 +104,10 @@ function escribirFiltros(f: Filtros): string {
   return qs ? `/productos?${qs}` : "/productos";
 }
 
-function formatoPrecio(n: number) {
-  return `$${n.toLocaleString("es-AR")}`;
-}
-
 function ProductosContenido() {
   const { addItem } = useCart();
   const { categorias, loading: loadingCategorias, error: errorCategorias } = useCategorias();
+  const { config } = useConfig();
   const searchParams = useSearchParams();
   const router = useRouter();
 
@@ -196,36 +195,41 @@ function ProductosContenido() {
       else setLoading(true);
 
       try {
-        let query = aplicarFiltrosBase(
-          supabase.from("productos").select(PRODUCTO_CATALOGO_COLS, { count: "exact" })
-        );
+        const consultar = () => {
+          let query = aplicarFiltrosBase(
+            supabase.from("productos").select(colsProductoPublicas(), { count: "exact" })
+          );
+          switch (filtros.orden) {
+            case "precio_asc":
+              query = query.order("precio", { ascending: true });
+              break;
+            case "precio_desc":
+              query = query.order("precio", { ascending: false });
+              break;
+            case "nombre_asc":
+              query = query.order("nombre", { ascending: true });
+              break;
+            case "nombre_desc":
+              query = query.order("nombre", { ascending: false });
+              break;
+            case "nuevos":
+              query = query.order("id", { ascending: false });
+              break;
+            default:
+              // Recomendados: ofertas primero, luego los que tienen más stock.
+              query = query
+                .order("en_oferta", { ascending: false, nullsFirst: false })
+                .order("stock", { ascending: false })
+                .order("nombre", { ascending: true });
+          }
+          const desde = filtros.pagina * PAGE_SIZE;
+          return query.range(desde, desde + PAGE_SIZE - 1);
+        };
 
-        switch (filtros.orden) {
-          case "precio_asc":
-            query = query.order("precio", { ascending: true });
-            break;
-          case "precio_desc":
-            query = query.order("precio", { ascending: false });
-            break;
-          case "nombre_asc":
-            query = query.order("nombre", { ascending: true });
-            break;
-          case "nombre_desc":
-            query = query.order("nombre", { ascending: false });
-            break;
-          case "nuevos":
-            query = query.order("id", { ascending: false });
-            break;
-          default:
-            // Recomendados: ofertas primero, luego los que tienen más stock.
-            query = query
-              .order("en_oferta", { ascending: false, nullsFirst: false })
-              .order("stock", { ascending: false })
-              .order("nombre", { ascending: true });
+        let { data, count, error } = await consultar();
+        if (error && esErrorFaltaPrecioAnterior(error)) {
+          ({ data, count, error } = await consultar());
         }
-
-        const desde = filtros.pagina * PAGE_SIZE;
-        const { data, count, error } = await query.range(desde, desde + PAGE_SIZE - 1);
 
         if (error) {
           setErrorCarga(error.message || "Error al consultar el catálogo");
@@ -367,7 +371,12 @@ function ProductosContenido() {
   filtros.marcas.forEach((m) => chips.push({ key: `m-${m}`, label: m, quitar: () => alternarMarca(m) }));
   const cantidadFiltros = chips.filter((c) => c.key !== "q" && c.key !== "cat").length;
 
-  const marcasFiltradas = marcasDisponibles.filter((m) =>
+  // El superadmin puede limitar qué marcas aparecen en el filtro (Configuración).
+  const marcasPermitidas = config.marcas_filtro.length > 0 ? new Set(config.marcas_filtro) : null;
+  const marcasHabilitadas = marcasPermitidas
+    ? marcasDisponibles.filter((m) => marcasPermitidas.has(m.marca) || filtros.marcas.includes(m.marca))
+    : marcasDisponibles;
+  const marcasFiltradas = marcasHabilitadas.filter((m) =>
     m.marca.toLowerCase().includes(buscarMarca.trim().toLowerCase())
   );
   // Las marcas seleccionadas siempre visibles, aunque no estén entre las primeras.
@@ -463,10 +472,10 @@ function ProductosContenido() {
       </div>
 
       {/* Marcas */}
-      {marcasDisponibles.length > 0 && (
+      {marcasHabilitadas.length > 0 && (
         <div>
           <h3 className="text-xs font-bold uppercase tracking-wider text-gray-500 mb-3">Marca</h3>
-          {marcasDisponibles.length > MARCAS_VISIBLES && (
+          {marcasHabilitadas.length > MARCAS_VISIBLES && (
             <input
               type="text"
               placeholder="Buscar marca..."
@@ -490,13 +499,13 @@ function ProductosContenido() {
             ))}
             {marcasAMostrar.length === 0 && <span className="text-xs text-gray-400">Sin coincidencias</span>}
           </div>
-          {!buscarMarca && marcasDisponibles.length > MARCAS_VISIBLES && (
+          {!buscarMarca && marcasHabilitadas.length > MARCAS_VISIBLES && (
             <button
               type="button"
               onClick={() => setVerTodasMarcas((v) => !v)}
               className="text-xs font-semibold text-[#1B87C8] hover:underline mt-2 cursor-pointer"
             >
-              {verTodasMarcas ? "Ver menos" : `Ver todas (${marcasDisponibles.length})`}
+              {verTodasMarcas ? "Ver menos" : `Ver todas (${marcasHabilitadas.length})`}
             </button>
           )}
         </div>
@@ -526,7 +535,7 @@ function ProductosContenido() {
             Catálogo de <span className="text-[#1B87C8]">Productos</span>
           </h1>
           <p className="text-white/60 text-base">
-            15.000+ productos · Precios con IVA incluido · Stock permanente
+            {config.texto_catalogo}
           </p>
         </div>
       </section>
@@ -749,7 +758,13 @@ function ProductosContenido() {
                           <div className="text-xs font-semibold text-[#1B87C8] uppercase tracking-wide mb-1">{p.marca}</div>
                           <div className="font-semibold text-[#1A1A1A] mb-1 text-sm leading-snug line-clamp-2">{p.nombre}</div>
                           <div className="text-xs text-gray-400 mb-3">SKU: {p.sku}</div>
-                          <div className="text-xl font-bold mb-3 mt-auto">{formatoPrecio(p.precio)}</div>
+                          <div className="mb-3 mt-auto">
+                            <PrecioProducto
+                              precio={p.precio}
+                              precioAnterior={p.precio_anterior}
+                              className="text-xl font-bold"
+                            />
+                          </div>
                           <button
                             onClick={(e) => {
                               e.stopPropagation();

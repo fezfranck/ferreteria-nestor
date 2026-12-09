@@ -30,6 +30,12 @@ export interface SiteConfig {
   descuento_porcentaje: number;
   costo_envio: number;
   envio_domicilio_habilitado: boolean;
+  /** Subtítulo de la página Productos. */
+  texto_catalogo: string;
+  /** Texto debajo del título de la portada. */
+  texto_portada: string;
+  /** Marcas visibles en el filtro de la tienda. Vacío = todas. */
+  marcas_filtro: string[];
   formas_pago: string[];
   telefono: string;
   whatsapp_contacto: string;
@@ -44,6 +50,10 @@ export const CONFIG_DEFAULTS: SiteConfig = {
   descuento_porcentaje: 30,
   costo_envio: 0,
   envio_domicilio_habilitado: true,
+  texto_catalogo: "15.000+ productos · Precios con IVA incluido · Stock permanente",
+  texto_portada:
+    "Herramientas, materiales y soluciones profesionales para construcción, industria y mantenimiento. Más de 15.000 productos disponibles.",
+  marcas_filtro: [],
   formas_pago: ["Efectivo", "Transferencia bancaria"],
   telefono: "(0342) 5128458",
   whatsapp_contacto: "3425128458",
@@ -119,6 +129,17 @@ export function ConfigProvider({ children }: { children: React.ReactNode }) {
           costo_envio: typeof data.costo_envio === "number" ? data.costo_envio : CONFIG_DEFAULTS.costo_envio,
           // Si la columna aún no existe (migración sin ejecutar) queda habilitado.
           envio_domicilio_habilitado: data.envio_domicilio_habilitado !== false,
+          texto_catalogo:
+            typeof data.texto_catalogo === "string" && data.texto_catalogo.trim()
+              ? data.texto_catalogo.trim()
+              : CONFIG_DEFAULTS.texto_catalogo,
+          texto_portada:
+            typeof data.texto_portada === "string" && data.texto_portada.trim()
+              ? data.texto_portada.trim()
+              : CONFIG_DEFAULTS.texto_portada,
+          marcas_filtro: Array.isArray(data.marcas_filtro)
+            ? data.marcas_filtro.filter((m: unknown): m is string => typeof m === "string" && m.trim() !== "")
+            : [],
           formas_pago: Array.isArray(data.formas_pago) && data.formas_pago.length > 0 ? data.formas_pago : CONFIG_DEFAULTS.formas_pago,
           telefono: data.telefono || CONFIG_DEFAULTS.telefono,
           whatsapp_contacto: data.whatsapp_contacto || CONFIG_DEFAULTS.whatsapp_contacto,

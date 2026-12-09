@@ -14,6 +14,7 @@ import {
 } from "../../lib/categorias";
 import SelectorIconos from "../../components/SelectorIconos";
 import { comprimirImagen, formatearTamano, ImagenComprimida } from "../../lib/imagenes";
+import { esErrorFaltaPrecioAnterior, porcentajeDescuento } from "../../lib/productos";
 
 interface Producto {
   id: number;
@@ -28,6 +29,7 @@ interface Producto {
   en_oferta?: boolean;
   activo: boolean;
   categoria_id: number;
+  precio_anterior?: number | null;
 }
 
 
@@ -36,6 +38,8 @@ const vacío = {
   marca: "",
   sku: "",
   precio: 0,
+  // Texto para permitir el campo vacío (= sin precio anterior).
+  precio_anterior: "",
   stock: 0,
   icono: "📦",
   imagen_url: null as string | null,
@@ -114,19 +118,31 @@ export default function AdminProductos() {
       const lote = 1000;
       let desde = 0;
 
+      const colsBase = "id, nombre, marca, sku, precio, stock, icono, imagen_url, badge, en_oferta, activo, categoria_id";
+      let cols = `${colsBase}, precio_anterior`;
       while (true) {
-        const { data, error } = await supabase
+        let { data, error } = await supabase
           .from("productos")
-          .select("id, nombre, marca, sku, precio, stock, icono, imagen_url, badge, en_oferta, activo, categoria_id")
+          .select(cols)
           .order("id")
           .range(desde, desde + lote - 1);
+
+        // Migración de precio_anterior sin ejecutar: seguir sin esa columna.
+        if (error && esErrorFaltaPrecioAnterior(error)) {
+          cols = colsBase;
+          ({ data, error } = await supabase
+            .from("productos")
+            .select(cols)
+            .order("id")
+            .range(desde, desde + lote - 1));
+        }
 
         if (error) {
           setErrorCarga(error.message || "Error al cargar productos");
           return;
         }
         if (!data || data.length === 0) break;
-        acumulados.push(...(data as Producto[]));
+        acumulados.push(...(data as unknown as Producto[]));
         if (data.length < lote) break;
         desde += lote;
       }
@@ -587,6 +603,7 @@ export default function AdminProductos() {
       marca: p.marca,
       sku: p.sku,
       precio: p.precio,
+      precio_anterior: p.precio_anterior ? String(p.precio_anterior) : "",
       stock: p.stock,
       icono: p.icono,
       imagen_url: p.imagen_url,
@@ -672,7 +689,18 @@ export default function AdminProductos() {
         urlImagen = subida;
       }
 
-      const datos = { ...form, badge: form.badge || null, imagen_url: urlImagen };
+      const precioAnterior = Number(form.precio_anterior);
+      const { precio_anterior: _pa, ...resto } = form;
+      void _pa;
+      const datos: Record<string, unknown> = { ...resto, badge: form.badge || null, imagen_url: urlImagen };
+      // Solo se envía si hay valor o si había uno que se borró, así el formulario
+      // sigue funcionando aunque la migración de precio_anterior no se haya ejecutado.
+      if (form.precio_anterior.trim() !== "" || editando?.precio_anterior) {
+        datos.precio_anterior =
+          form.precio_anterior.trim() !== "" && Number.isFinite(precioAnterior) && precioAnterior > 0
+            ? precioAnterior
+            : null;
+      }
 
       // .select() permite detectar si la actualización afectó 0 filas
       // (por RLS o porque el producto ya no existe), que Supabase no reporta como error.
@@ -1972,6 +2000,32 @@ export default function AdminProductos() {
                     onChange={(e) => setForm((f) => ({ ...f, stock: Number(e.target.value) }))}
                     placeholder="0"
                   />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wide mb-2">
+                  Precio anterior <span className="normal-case font-normal text-gray-400">(opcional, se muestra tachado)</span>
+                </label>
+                <div className="grid grid-cols-2 gap-4 items-center">
+                  <input
+                    style={inputStyle}
+                    type="number"
+                    min={0}
+                    value={form.precio_anterior}
+                    onChange={(e) => setForm((f) => ({ ...f, precio_anterior: e.target.value }))}
+                    placeholder="Ej: 12000"
+                  />
+                  <p className="text-xs text-gray-500">
+                    {(() => {
+                      const pa = Number(form.precio_anterior);
+                      if (!form.precio_anterior.trim()) return "Dejalo vacío si no hay descuento.";
+                      const pct = porcentajeDescuento(Number(form.precio) || 0, pa);
+                      return pct !== null
+                        ? `Se mostrará "-${pct}%" en la tienda.`
+                        : "Debe ser mayor que el precio actual para mostrarse.";
+                    })()}
+                  </p>
                 </div>
               </div>
 

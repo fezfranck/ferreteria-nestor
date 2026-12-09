@@ -146,3 +146,30 @@ export function obtenerEnlaceWhatsApp(
   const texto = pedido ? generarMensajeWhatsApp(pedido) : "";
   return `https://wa.me/${telNormalizado}?text=${texto}`;
 }
+
+/**
+ * Enlace de WhatsApp al negocio con una consulta prellenada sobre un producto.
+ * Devuelve null si el número configurado no es válido.
+ */
+export function enlaceConsultaProducto(
+  telefonoNegocio: string | null | undefined,
+  producto: { nombre: string; sku: string; precio: number; marca?: string | null },
+  opciones: { sinStock?: boolean; urlProducto?: string } = {}
+): string | null {
+  const tel = normalizarTelefonoArgentino(telefonoNegocio);
+  if (!tel) return null;
+
+  const marca = producto.marca ? ` ${producto.marca}` : "";
+  const precio = `$${producto.precio.toLocaleString("es-AR")}`;
+  const lineas = [
+    opciones.sinStock
+      ? "¡Hola! Quería saber cuándo vuelven a tener este producto:"
+      : "¡Hola! Quiero consultar por este producto:",
+    `• ${producto.nombre}${marca}`,
+    `• Código: ${producto.sku}`,
+    `• Precio publicado: ${precio}`,
+  ];
+  if (opciones.urlProducto) lineas.push(opciones.urlProducto);
+
+  return `https://wa.me/${tel}?text=${encodeURIComponent(lineas.join("\n"))}`;
+}

@@ -50,6 +50,25 @@ export async function PATCH(request: Request) {
       if (typeof body.envio_domicilio_habilitado === "boolean") {
         payload.envio_domicilio_habilitado = body.envio_domicilio_habilitado;
       }
+      for (const campo of ["texto_catalogo", "texto_portada"] as const) {
+        if (body[campo] === null || typeof body[campo] === "string") {
+          const texto = typeof body[campo] === "string" ? body[campo].trim().slice(0, 300) : "";
+          payload[campo] = texto || null;
+        }
+      }
+      if (body.marcas_filtro === null || Array.isArray(body.marcas_filtro)) {
+        const marcas = Array.isArray(body.marcas_filtro)
+          ? Array.from(
+              new Set(
+                body.marcas_filtro
+                  .filter((m: unknown): m is string => typeof m === "string")
+                  .map((m: string) => m.trim().slice(0, 100))
+                  .filter(Boolean)
+              )
+            ).slice(0, 500)
+          : [];
+        payload.marcas_filtro = marcas.length > 0 ? marcas : null;
+      }
       if (Array.isArray(body.formas_pago)) payload.formas_pago = body.formas_pago;
       if (typeof body.telefono === "string") payload.telefono = body.telefono.trim();
       if (typeof body.whatsapp_contacto === "string") payload.whatsapp_contacto = body.whatsapp_contacto.trim();
@@ -71,6 +90,9 @@ export async function PATCH(request: Request) {
       const camposSoloSuperadmin = [
         "costo_envio",
         "envio_domicilio_habilitado",
+        "texto_catalogo",
+        "texto_portada",
+        "marcas_filtro",
         "formas_pago",
         "telefono",
         "whatsapp_contacto",
