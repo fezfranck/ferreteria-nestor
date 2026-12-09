@@ -405,27 +405,43 @@ export default function AdminProductos() {
       // Actualizar en lotes de 40 para evitar sobrecarga
       const tamanoLote = 40;
       let totalActualizados = 0;
+      let totalFallidos = 0;
+      let primerError = "";
 
       for (let i = 0; i < productosObjetivoPrecios.length; i += tamanoLote) {
         const lote = productosObjetivoPrecios.slice(i, i + tamanoLote);
 
-        await Promise.all(
+        const resultados = await Promise.all(
           lote.map((p) => {
             const nuevoPrecio = calcularNuevoPrecio(p.precio);
             return supabase
               .from("productos")
               .update({ precio: nuevoPrecio })
-              .eq("id", p.id);
+              .eq("id", p.id)
+              .select("id");
           })
         );
 
-        totalActualizados += lote.length;
+        for (const r of resultados) {
+          if (r.error || !r.data || r.data.length === 0) {
+            totalFallidos += 1;
+            if (!primerError) primerError = r.error?.message ?? "sin permisos o producto inexistente";
+          } else {
+            totalActualizados += 1;
+          }
+        }
       }
 
       const signo = tipoAjuste === "aumentar" ? "+" : "-";
-      mostrarNotificacion(
-        `✅ Precios actualizados para ${totalActualizados} productos (${signo}${porcentajeAjuste}%).`
-      );
+      if (totalFallidos > 0) {
+        mostrarNotificacion(
+          `⚠️ Se actualizaron ${totalActualizados} productos (${signo}${porcentajeAjuste}%), pero ${totalFallidos} fallaron: ${primerError}`
+        );
+      } else {
+        mostrarNotificacion(
+          `✅ Precios actualizados para ${totalActualizados} productos (${signo}${porcentajeAjuste}%).`
+        );
+      }
       setModalPreciosOpen(false);
       setSeleccionados([]);
       await fetchProductos();
@@ -551,38 +567,70 @@ export default function AdminProductos() {
   }
 
   async function guardar() {
+    if (guardando) return;
     setGuardando(true);
 
-    const urlImagen = await subirImagen(form.sku);
-    const datos = { ...form, badge: form.badge || null, imagen_url: urlImagen };
+    try {
+      let urlImagen = form.imagen_url;
+      if (archivoImagen) {
+        const subida = await subirImagen(form.sku);
+        if (!subida) {
+          // Antes se guardaba imagen_url = null y se perdía la imagen existente.
+          mostrarNotificacion("❌ No se pudo subir la imagen. El producto no se guardó.");
+          return;
+        }
+        urlImagen = subida;
+      }
 
-    let error;
-    if (editando) {
-      const res = await supabase.from("productos").update(datos).eq("id", editando.id);
-      error = res.error;
-    } else {
-      const res = await supabase.from("productos").insert(datos);
-      error = res.error;
-    }
+      const datos = { ...form, badge: form.badge || null, imagen_url: urlImagen };
 
-    if (error) {
-      console.error("Error guardando producto:", error);
-      mostrarNotificacion("❌ Error: " + error.message);
-    } else {
+      // .select() permite detectar si la actualización afectó 0 filas
+      // (por RLS o porque el producto ya no existe), que Supabase no reporta como error.
+      const res = editando
+        ? await supabase.from("productos").update(datos).eq("id", editando.id).select("id")
+        : await supabase.from("productos").insert(datos).select("id");
+
+      if (res.error) {
+        console.error("Error guardando producto:", res.error);
+        mostrarNotificacion("❌ Error: " + res.error.message);
+        return;
+      }
+      if (!res.data || res.data.length === 0) {
+        mostrarNotificacion(
+          "❌ No se guardaron los cambios: el producto no existe o no tenés permisos para editarlo."
+        );
+        return;
+      }
+
       mostrarNotificacion(
         editando ? "Producto actualizado correctamente" : "Producto creado correctamente"
       );
       setModalOpen(false);
       setArchivoImagen(null);
       await fetchProductos();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Error de conexión";
+      mostrarNotificacion("❌ Error al guardar: " + msg);
+    } finally {
+      setGuardando(false);
+      setSubiendoImagen(false);
     }
-
-    setGuardando(false);
   }
 
   async function toggleActivo(p: Producto) {
-    await supabase.from("productos").update({ activo: !p.activo }).eq("id", p.id);
-    fetchProductos();
+    // Actualización optimista para que el cambio se vea al instante.
+    setProductos((prev) => prev.map((x) => (x.id === p.id ? { ...x, activo: !p.activo } : x)));
+    const { data, error } = await supabase
+      .from("productos")
+      .update({ activo: !p.activo })
+      .eq("id", p.id)
+      .select("id");
+    if (error || !data || data.length === 0) {
+      mostrarNotificacion(
+        "❌ No se pudo cambiar el estado: " + (error?.message ?? "sin permisos o producto inexistente")
+      );
+    }
+    await fetchProductos();
   }
 
   const inputStyle = {

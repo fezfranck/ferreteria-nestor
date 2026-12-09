@@ -13,6 +13,11 @@ interface EntradaSuscripcion {
 
 const canales = new Map<string, EntradaSuscripcion>();
 let globalesInicializados = false;
+// Contador para dar a cada canal un topic único. supabase.channel(nombre) devuelve
+// el canal existente si ya hay uno con ese topic, y removeChannel() es asíncrono:
+// reconectar con el mismo nombre devolvía el canal viejo (ya suscripto o cerrándose),
+// .on() lanzaba excepción y la tabla quedaba sin tiempo real hasta recargar.
+let secuenciaCanal = 0;
 let ultimoResyncGlobal = 0;
 
 function obtenerClave(tabla: TablaRealtime, filter?: string): string {
@@ -41,9 +46,14 @@ function conectarCanal(clave: string, tabla: TablaRealtime, filter?: string) {
   const entrada = canales.get(clave);
   if (!entrada || entrada.listeners.size === 0) return;
 
+  if (entrada.retryTimer) {
+    clearTimeout(entrada.retryTimer);
+    entrada.retryTimer = null;
+  }
   if (entrada.channel) {
-    supabase.removeChannel(entrada.channel);
+    const viejo = entrada.channel;
     entrada.channel = null;
+    void supabase.removeChannel(viejo);
   }
 
   const pgConfig: {
@@ -60,14 +70,20 @@ function conectarCanal(clave: string, tabla: TablaRealtime, filter?: string) {
     pgConfig.filter = filter;
   }
 
+  secuenciaCanal += 1;
   const channel = supabase
-    .channel(`rt-shared-${clave}`)
+    .channel(`rt-shared-${clave}-${secuenciaCanal}`)
     .on("postgres_changes", pgConfig, () => {
       notificarListenersConDebounce(clave);
-    })
-    .subscribe((status) => {
+    });
+  entrada.channel = channel;
+
+  channel.subscribe((status) => {
       const actual = canales.get(clave);
       if (!actual || actual.listeners.size === 0) return;
+      // Ignorar eventos de canales viejos (p. ej. el CLOSED que emite un canal
+      // reemplazado al removerse); si no, disparaban reconexiones en bucle.
+      if (actual.channel !== channel) return;
 
       if (status === "SUBSCRIBED") {
         actual.retryDelayMs = 2000;
@@ -88,8 +104,6 @@ function conectarCanal(clave: string, tabla: TablaRealtime, filter?: string) {
         }, delay);
       }
     });
-
-  entrada.channel = channel;
 }
 
 function resincronizarTodos() {
@@ -171,10 +185,12 @@ export function suscribirTablaRealtime(
     if (actual.listeners.size === 0) {
       if (actual.debounceTimer) clearTimeout(actual.debounceTimer);
       if (actual.retryTimer) clearTimeout(actual.retryTimer);
-      if (actual.channel) {
-        supabase.removeChannel(actual.channel);
-      }
+      const canal = actual.channel;
+      actual.channel = null;
       canales.delete(clave);
+      if (canal) {
+        void supabase.removeChannel(canal);
+      }
     }
   };
 }

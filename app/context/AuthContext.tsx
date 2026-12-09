@@ -72,21 +72,40 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     initSession();
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
-      try {
-        if (event === "SIGNED_OUT" || !session?.user) {
-          if (isMounted) setUser(null);
-        } else if (session?.user) {
-          if (isMounted) {
-            await fetchUserProfile(session.user.id);
-          }
+    // IMPORTANTE: este callback NO puede ser async ni esperar (await) otras llamadas
+    // a Supabase. supabase-js lo ejecuta mientras mantiene tomado el lock de auth;
+    // si adentro se hace una consulta, esa consulta espera el mismo lock y se produce
+    // un deadlock: todas las lecturas/escrituras posteriores quedan colgadas hasta
+    // recargar la página (típico después de un TOKEN_REFRESHED al volver a la pestaña).
+    // Por eso se difiere el trabajo con setTimeout.
+    let ultimoUserId: string | null = null;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "SIGNED_OUT" || !session?.user) {
+        ultimoUserId = null;
+        if (isMounted) {
+          setUser(null);
+          setLoading(false);
         }
-      } catch (err) {
-        console.error("Error en onAuthStateChange:", err);
-        if (isMounted) setUser(null);
-      } finally {
-        if (isMounted) setLoading(false);
+        return;
       }
+
+      // Un refresco de token no cambia el perfil: evitar consultas innecesarias.
+      if (event === "TOKEN_REFRESHED" && ultimoUserId === session.user.id) {
+        return;
+      }
+      ultimoUserId = session.user.id;
+
+      const userId = session.user.id;
+      setTimeout(() => {
+        if (!isMounted) return;
+        void fetchUserProfile(userId)
+          .catch((err) => {
+            console.error("Error en onAuthStateChange:", err);
+          })
+          .finally(() => {
+            if (isMounted) setLoading(false);
+          });
+      }, 0);
     });
 
     return () => {
@@ -112,13 +131,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         });
       } else {
         console.warn("Error al cargar perfil de usuario o sesión inválida:", error?.message);
-        setUser(null);
-        // Si no se encuentra el perfil o el token fue rechazado, limpiar sesión local
-        await supabase.auth.signOut({ scope: "local" }).catch(() => {});
+        // Solo cerrar sesión si el perfil no existe o el token fue rechazado.
+        // Ante un error transitorio (red, timeout) se conserva el usuario actual
+        // para no "desloguear" al admin en medio de una edición.
+        const codigo = error?.code ?? "";
+        const msg = (error?.message ?? "").toLowerCase();
+        const esErrorDeSesion =
+          !error ||
+          codigo === "PGRST116" ||
+          codigo === "PGRST301" ||
+          codigo === "PGRST303" ||
+          msg.includes("jwt");
+        if (esErrorDeSesion) {
+          setUser(null);
+          await supabase.auth.signOut({ scope: "local" }).catch(() => {});
+        }
       }
     } catch (err) {
       console.error("Connection error loading profile:", err);
-      setUser(null);
     }
   }
 

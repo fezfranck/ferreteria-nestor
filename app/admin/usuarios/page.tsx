@@ -53,14 +53,20 @@ export default function AdminUsuarios() {
 
   async function fetchUsuarios() {
     setLoading(true);
-    const token = await obtenerToken();
-    const res = await fetch("/api/admin/usuarios", {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    const data = await res.json();
-    if (res.ok) setUsuarios(data.usuarios);
-    else console.error(data.error);
-    setLoading(false);
+    try {
+      const token = await obtenerToken();
+      const res = await fetch("/api/admin/usuarios", {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) setUsuarios(data.usuarios ?? []);
+      else console.error(data.error);
+    } catch (err) {
+      console.error("Error cargando usuarios:", err);
+    } finally {
+      setLoading(false);
+    }
   }
 
   function abrirNuevo() {
@@ -76,31 +82,37 @@ export default function AdminUsuarios() {
   }
 
   async function guardar() {
+    if (guardando) return;
     setGuardando(true);
-    const token = await obtenerToken();
+    try {
+      const token = await obtenerToken();
 
-    const res = editando
-      ? await fetch(`/api/admin/usuarios/${editando.id}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ nombre: form.nombre, rol: form.rol, activo: form.activo }),
-        })
-      : await fetch("/api/admin/usuarios", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-          body: JSON.stringify(form),
-        });
+      const res = editando
+        ? await fetch(`/api/admin/usuarios/${editando.id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ nombre: form.nombre, rol: form.rol, activo: form.activo }),
+          })
+        : await fetch("/api/admin/usuarios", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+            body: JSON.stringify(form),
+          });
 
-    const data = await res.json();
-    if (!res.ok) {
-      setMensaje("❌ Error: " + data.error);
-    } else {
-      setMensaje(editando ? "✅ Usuario actualizado correctamente" : "✅ Usuario creado correctamente");
-      setModalOpen(false);
-      fetchUsuarios();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setMensaje("❌ Error: " + (data.error || res.statusText));
+      } else {
+        setMensaje(editando ? "✅ Usuario actualizado correctamente" : "✅ Usuario creado correctamente");
+        setModalOpen(false);
+        await fetchUsuarios();
+      }
+    } catch (err: unknown) {
+      setMensaje("❌ Error: " + (err instanceof Error ? err.message : "Error de conexión"));
+    } finally {
+      setGuardando(false);
+      setTimeout(() => setMensaje(""), 4000);
     }
-    setGuardando(false);
-    setTimeout(() => setMensaje(""), 4000);
   }
 
   async function eliminar(id: string) {
@@ -121,12 +133,16 @@ export default function AdminUsuarios() {
 
   async function toggleActivo(u: Usuario) {
     const token = await obtenerToken();
-    await fetch(`/api/admin/usuarios/${u.id}`, {
+    const res = await fetch(`/api/admin/usuarios/${u.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ nombre: u.nombre, rol: u.rol, activo: !u.activo }),
-    });
-    fetchUsuarios();
+    }).catch(() => null);
+    if (!res || !res.ok) {
+      setMensaje("❌ No se pudo cambiar el estado del usuario.");
+      setTimeout(() => setMensaje(""), 4000);
+    }
+    await fetchUsuarios();
   }
 
   const filtrados = usuarios.filter(u =>

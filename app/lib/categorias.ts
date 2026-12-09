@@ -169,9 +169,12 @@ export async function eliminarCategoria(
       };
     }
 
-    const { error } = await supabase.from("categorias").delete().eq("id", id);
+    const { data, error } = await supabase.from("categorias").delete().eq("id", id).select("id");
     if (error) {
       return { success: false, error: error.message };
+    }
+    if (!data || data.length === 0) {
+      return { success: false, error: "No se eliminó la categoría: no existe o no tenés permisos." };
     }
 
     return { success: true };
