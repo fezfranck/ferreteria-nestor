@@ -12,6 +12,7 @@ import {
   normalizarTexto,
   obtenerDiccionariosCategorias,
 } from "../../../lib/categorias";
+import { comprimirImagen } from "../../../lib/imagenes";
 
 interface FilaImportada {
   indice: number;
@@ -418,14 +419,21 @@ export default function CargaMasivaProductosPage() {
           if (zipArchivosMap.has(skuKey)) {
             try {
               const zipEntry = zipArchivosMap.get(skuKey)!;
-              const blob = await zipEntry.async("blob");
-              const ext = zipEntry.name.split(".").pop() || "jpg";
+              const blobZip = await zipEntry.async("blob");
+              // JSZip no asigna tipo MIME: se infiere por extensión para poder procesarla.
+              const extZip = (zipEntry.name.split(".").pop() || "jpg").toLowerCase();
+              const mime = extZip === "png" ? "image/png" : extZip === "webp" ? "image/webp" : extZip === "gif" ? "image/gif" : "image/jpeg";
+              const img = await comprimirImagen(new Blob([blobZip], { type: mime }), zipEntry.name);
               const cleanSku = item.sku.replace(/[^a-zA-Z0-9_-]/g, "_");
-              const nombreArchivo = `${cleanSku}-${Date.now()}.${ext}`;
+              const nombreArchivo = `${cleanSku}-${Date.now()}.${img.extension}`;
 
               const { error: uploadErr } = await supabase.storage
                 .from("productos")
-                .upload(nombreArchivo, blob, { upsert: true });
+                .upload(nombreArchivo, img.blob, {
+                  upsert: true,
+                  contentType: img.contentType,
+                  cacheControl: "31536000",
+                });
 
               if (!uploadErr) {
                 const { data: pubData } = supabase.storage
@@ -444,9 +452,13 @@ export default function CargaMasivaProductosPage() {
         // Opción URL: llamar a API server-side para evitar CORS
         if (tipoImagen === "url" && item.imagen_url && item.imagen_url.startsWith("http")) {
           try {
+            const { data: sesion } = await supabase.auth.getSession();
             const res = await fetch("/api/admin/productos/upload-url", {
               method: "POST",
-              headers: { "Content-Type": "application/json" },
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${sesion.session?.access_token ?? ""}`,
+              },
               body: JSON.stringify({ url: item.imagen_url, sku: item.sku }),
             });
             if (res.ok) {

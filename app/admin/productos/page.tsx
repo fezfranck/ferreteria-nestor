@@ -12,6 +12,8 @@ import {
   eliminarCategoria,
   iconoCategoria,
 } from "../../lib/categorias";
+import SelectorIconos from "../../components/SelectorIconos";
+import { comprimirImagen, formatearTamano, ImagenComprimida } from "../../lib/imagenes";
 
 interface Producto {
   id: number;
@@ -28,8 +30,6 @@ interface Producto {
   categoria_id: number;
 }
 
-const ICONOS = ["⚡", "🔌", "📦", "💡", "🔧", "🪛", "🔨", "🪚", "🔩", "🛠️", "💰", "🏭"];
-const EMOJIS_CATEGORIAS = ["⚡", "🔨", "💡", "🔌", "📋", "🦺", "🎨", "🚿", "🪛", "🧱", "📏", "📦", "🧰", "🔩", "⚙️"];
 
 const vacío = {
   nombre: "",
@@ -69,6 +69,9 @@ export default function AdminProductos() {
   const [modalPreciosOpen, setModalPreciosOpen] = useState(false);
   const [modalEliminarMasivoOpen, setModalEliminarMasivoOpen] = useState(false);
   const [modalOfertaMasiva, setModalOfertaMasiva] = useState<{ open: boolean; enOferta: boolean } | null>(null);
+  const [modalCategoriaMasivaOpen, setModalCategoriaMasivaOpen] = useState(false);
+  const [categoriaDestinoId, setCategoriaDestinoId] = useState<number | null>(null);
+  const [aplicandoCategoria, setAplicandoCategoria] = useState(false);
   const [aplicandoOfertas, setAplicandoOfertas] = useState(false);
   const [modalCategoriasOpen, setModalCategoriasOpen] = useState(false);
 
@@ -76,7 +79,11 @@ export default function AdminProductos() {
   const [editando, setEditando] = useState<Producto | null>(null);
   const [form, setForm] = useState(vacío);
   const [guardando, setGuardando] = useState(false);
-  const [archivoImagen, setArchivoImagen] = useState<File | null>(null);
+  // Imagen ya comprimida en el navegador, lista para subir.
+  const [archivoImagen, setArchivoImagenState] = useState<ImagenComprimida | null>(null);
+  const [previewImagen, setPreviewImagen] = useState<string | null>(null);
+  const [procesandoImagen, setProcesandoImagen] = useState(false);
+  const [infoImagen, setInfoImagen] = useState("");
   const [subiendoImagen, setSubiendoImagen] = useState(false);
 
   // Estado del Modal de Precios Masivos
@@ -314,6 +321,54 @@ export default function AdminProductos() {
   }
 
   // -----------------------------------------------------------------
+  // ACCIONES MASIVAS: CAMBIO DE CATEGORÍA
+  // -----------------------------------------------------------------
+  function abrirModalCategoriaMasiva() {
+    setCategoriaDestinoId(categorias[0]?.id ?? null);
+    setModalCategoriaMasivaOpen(true);
+  }
+
+  async function aplicarCambioCategoria() {
+    if (seleccionados.length === 0 || categoriaDestinoId === null || aplicandoCategoria) return;
+    setAplicandoCategoria(true);
+
+    try {
+      // En lotes para no superar el largo máximo de la URL con muchos ids.
+      const tamanoLote = 200;
+      let actualizados = 0;
+      for (let i = 0; i < seleccionados.length; i += tamanoLote) {
+        const lote = seleccionados.slice(i, i + tamanoLote);
+        const { data, error } = await supabase
+          .from("productos")
+          .update({ categoria_id: categoriaDestinoId })
+          .in("id", lote)
+          .select("id");
+        if (error) throw new Error(error.message);
+        actualizados += data?.length ?? 0;
+      }
+
+      const destino = categorias.find((c) => c.id === categoriaDestinoId);
+      if (actualizados === 0) {
+        mostrarNotificacion("❌ No se actualizó ningún producto: revisá tus permisos.");
+      } else if (actualizados < seleccionados.length) {
+        mostrarNotificacion(
+          `⚠️ Se movieron ${actualizados} de ${seleccionados.length} productos a "${destino?.nombre}". El resto no se pudo actualizar.`
+        );
+      } else {
+        mostrarNotificacion(`✅ Se movieron ${actualizados} producto(s) a "${destino?.nombre}".`);
+      }
+      setSeleccionados([]);
+      setModalCategoriaMasivaOpen(false);
+      await fetchProductos();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Error inesperado";
+      mostrarNotificacion(`❌ Error al cambiar la categoría: ${msg}`);
+    } finally {
+      setAplicandoCategoria(false);
+    }
+  }
+
+  // -----------------------------------------------------------------
   // ACCIONES MASIVAS: ELIMINACIÓN
   // -----------------------------------------------------------------
   async function confirmarEliminacionMasiva() {
@@ -544,16 +599,51 @@ export default function AdminProductos() {
     setModalOpen(true);
   }
 
+  // Reemplaza la imagen seleccionada y libera la vista previa anterior.
+  function setArchivoImagen(img: ImagenComprimida | null) {
+    setArchivoImagenState(img);
+    setPreviewImagen((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return img ? URL.createObjectURL(img.blob) : null;
+    });
+    if (!img) setInfoImagen("");
+  }
+
+  async function seleccionarImagen(archivo: File | null) {
+    if (!archivo) {
+      setArchivoImagen(null);
+      return;
+    }
+    setProcesandoImagen(true);
+    setInfoImagen("Optimizando imagen...");
+    try {
+      const comprimida = await comprimirImagen(archivo, archivo.name);
+      setArchivoImagen(comprimida);
+      setInfoImagen(
+        comprimida.blob === archivo
+          ? `Lista para subir (${formatearTamano(archivo.size)})`
+          : `Optimizada: ${formatearTamano(archivo.size)} → ${formatearTamano(comprimida.blob.size)}`
+      );
+    } finally {
+      setProcesandoImagen(false);
+    }
+  }
+
   async function subirImagen(sku: string): Promise<string | null> {
     if (!archivoImagen) return form.imagen_url;
 
     setSubiendoImagen(true);
-    const extension = archivoImagen.name.split(".").pop();
-    const nombreArchivo = `${sku || "producto"}-${Date.now()}.${extension}`;
+    const skuLimpio = (sku || "producto").replace(/[^a-zA-Z0-9_-]/g, "_");
+    const nombreArchivo = `${skuLimpio}-${Date.now()}.${archivoImagen.extension}`;
 
     const { error } = await supabase.storage
       .from("productos")
-      .upload(nombreArchivo, archivoImagen, { upsert: true });
+      .upload(nombreArchivo, archivoImagen.blob, {
+        upsert: true,
+        contentType: archivoImagen.contentType,
+        // El nombre es único (incluye la fecha), así que se puede cachear un año.
+        cacheControl: "31536000",
+      });
 
     setSubiendoImagen(false);
 
@@ -567,7 +657,7 @@ export default function AdminProductos() {
   }
 
   async function guardar() {
-    if (guardando) return;
+    if (guardando || procesandoImagen) return;
     setGuardando(true);
 
     try {
@@ -830,6 +920,14 @@ export default function AdminProductos() {
               className="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100 transition-all flex items-center gap-1.5 cursor-pointer"
             >
               <span>📈</span> Ajustar Precios (%)
+            </button>
+
+            <button
+              type="button"
+              onClick={abrirModalCategoriaMasiva}
+              className="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-sky-50 text-sky-800 border border-sky-300 hover:bg-sky-100 transition-all flex items-center gap-1.5 cursor-pointer"
+            >
+              <span>🗂️</span> Cambiar categoría
             </button>
 
             <button
@@ -1410,6 +1508,81 @@ export default function AdminProductos() {
       )}
 
       {/* ============================================================= */}
+      {/* MODAL 2A: CAMBIO DE CATEGORÍA MASIVO                          */}
+      {/* ============================================================= */}
+      {modalCategoriaMasivaOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center px-4"
+          style={{ background: "rgba(0,0,0,0.55)" }}
+        >
+          <div className="bg-white rounded-2xl w-full max-w-md p-6 shadow-2xl border border-sky-200">
+            <div className="text-center">
+              <span className="text-4xl mb-2 inline-block">🗂️</span>
+              <h3
+                className="font-black uppercase text-2xl text-gray-900"
+                style={{ fontFamily: "'Barlow Condensed', sans-serif" }}
+              >
+                Cambiar categoría de {seleccionados.length} producto(s)
+              </h3>
+              <p className="text-xs text-gray-600 mt-2 mb-4">
+                Elegí la categoría a la que querés mover los productos seleccionados. Si están en oferta, lo siguen estando.
+              </p>
+            </div>
+
+            <label className="block text-xs font-bold uppercase text-gray-600 mb-1">Nueva categoría</label>
+            <select
+              value={categoriaDestinoId ?? ""}
+              onChange={(e) => setCategoriaDestinoId(Number(e.target.value))}
+              className="w-full px-3 py-2.5 text-sm rounded-lg border border-gray-300 bg-white outline-none focus:border-[#1B87C8] mb-4"
+            >
+              {categorias.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {iconoCategoria(c.emoji)} {c.nombre}
+                </option>
+              ))}
+            </select>
+
+            <div className="p-3 bg-sky-50/60 rounded-xl border border-sky-100 max-h-36 overflow-y-auto text-left text-xs space-y-1 mb-5">
+              {productos
+                .filter((p) => seleccionados.includes(p.id))
+                .slice(0, 5)
+                .map((p) => {
+                  const actual = categorias.find((c) => c.id === p.categoria_id);
+                  return (
+                    <div key={p.id} className="text-gray-800 truncate">
+                      • {p.nombre} <span className="text-gray-400">({actual?.nombre ?? "sin categoría"})</span>
+                    </div>
+                  );
+                })}
+              {seleccionados.length > 5 && (
+                <div className="text-gray-500 font-semibold pt-1">
+                  ... y {seleccionados.length - 5} productos más
+                </div>
+              )}
+            </div>
+
+            <div className="flex gap-3">
+              <button
+                type="button"
+                onClick={() => setModalCategoriaMasivaOpen(false)}
+                className="flex-1 py-2.5 rounded-xl font-bold text-sm border border-gray-300 text-gray-600 hover:bg-gray-50 transition-colors"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={aplicarCambioCategoria}
+                disabled={aplicandoCategoria || categoriaDestinoId === null}
+                className="flex-1 py-2.5 rounded-xl font-bold text-sm bg-[#1B87C8] hover:bg-[#1569A0] text-white transition-all shadow-md disabled:opacity-50"
+              >
+                {aplicandoCategoria ? "Moviendo..." : "Mover productos"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================= */}
       {/* MODAL 2B: CONFIRMACIÓN DE OFERTAS MASIVAS                     */}
       {/* ============================================================= */}
       {modalOfertaMasiva?.open && (
@@ -1560,24 +1733,9 @@ export default function AdminProductos() {
 
                   <div>
                     <label className="block text-xs font-bold uppercase text-gray-600 mb-1">
-                      Emoji identificador
+                      Ícono de la categoría
                     </label>
-                    <div className="flex flex-wrap gap-1.5">
-                      {EMOJIS_CATEGORIAS.map((em) => (
-                        <button
-                          key={em}
-                          type="button"
-                          onClick={() => setNuevoEmojiCategoria(em)}
-                          className={`w-8 h-8 rounded-lg text-base flex items-center justify-center transition-all cursor-pointer ${
-                            nuevoEmojiCategoria === em
-                              ? "bg-white border-2 border-[#1B87C8] shadow-xs scale-105"
-                              : "bg-white/80 border border-gray-200 hover:bg-white"
-                          }`}
-                        >
-                          {em}
-                        </button>
-                      ))}
-                    </div>
+                    <SelectorIconos valor={nuevoEmojiCategoria} onChange={setNuevoEmojiCategoria} />
                   </div>
 
                   <button
@@ -1688,9 +1846,9 @@ export default function AdminProductos() {
                 </label>
 
                 <div className="flex items-center gap-4 mb-2">
-                  {archivoImagen ? (
+                  {previewImagen ? (
                     <img
-                      src={URL.createObjectURL(archivoImagen)}
+                      src={previewImagen}
                       alt="Vista previa"
                       className="w-20 h-20 object-cover rounded-lg"
                       style={{ border: "1.5px solid rgba(0,0,0,0.1)" }}
@@ -1715,9 +1873,14 @@ export default function AdminProductos() {
                     <input
                       type="file"
                       accept="image/*"
-                      onChange={(e) => setArchivoImagen(e.target.files?.[0] || null)}
+                      onChange={(e) => void seleccionarImagen(e.target.files?.[0] || null)}
                       className="text-sm"
                     />
+                    {infoImagen && !subiendoImagen && (
+                      <p className="text-xs mt-1" style={{ color: procesandoImagen ? "#1B87C8" : "#16A34A" }}>
+                        {infoImagen}
+                      </p>
+                    )}
                     {subiendoImagen && (
                       <p className="text-xs mt-1" style={{ color: "#1B87C8" }}>
                         Subiendo imagen...
@@ -1735,23 +1898,11 @@ export default function AdminProductos() {
                 <label className="block text-xs font-bold uppercase tracking-wide mb-2 mt-3">
                   Icono de respaldo
                 </label>
-                <div className="flex flex-wrap gap-2">
-                  {ICONOS.map((ic) => (
-                    <button
-                      key={ic}
-                      type="button"
-                      onClick={() => setForm((f) => ({ ...f, icono: ic }))}
-                      className="w-9 h-9 rounded-lg text-lg flex items-center justify-center transition-all"
-                      style={{
-                        border:
-                          form.icono === ic ? "2px solid #1B87C8" : "1.5px solid rgba(0,0,0,0.1)",
-                        background: form.icono === ic ? "#F0F7FD" : "white",
-                      }}
-                    >
-                      {ic}
-                    </button>
-                  ))}
-                </div>
+                <SelectorIconos
+                  valor={form.icono}
+                  onChange={(ic) => setForm((f) => ({ ...f, icono: ic }))}
+                  altoMaximo={160}
+                />
               </div>
 
               <div className="grid grid-cols-2 gap-4">
@@ -1873,11 +2024,19 @@ export default function AdminProductos() {
                 <button
                   type="button"
                   onClick={guardar}
-                  disabled={guardando || subiendoImagen}
-                  className="flex-1 py-3 rounded-lg font-bold text-sm transition-all"
+                  disabled={guardando || subiendoImagen || procesandoImagen}
+                  className="flex-1 py-3 rounded-lg font-bold text-sm transition-all disabled:opacity-60"
                   style={{ background: "#1B87C8", color: "white" }}
                 >
-                  {guardando ? "Guardando..." : editando ? "Actualizar" : "Crear producto"}
+                  {procesandoImagen
+                    ? "Optimizando imagen..."
+                    : subiendoImagen
+                    ? "Subiendo imagen..."
+                    : guardando
+                    ? "Guardando..."
+                    : editando
+                    ? "Actualizar"
+                    : "Crear producto"}
                 </button>
               </div>
             </div>

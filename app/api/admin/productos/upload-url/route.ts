@@ -1,13 +1,32 @@
 import { NextResponse } from "next/server";
-import { getSupabaseAdmin } from "../../../../lib/supabaseAdmin";
+import { getSupabaseAdmin, verificarRoles } from "../../../../lib/supabaseAdmin";
 import { supabase } from "../../../../lib/supabase";
 
+const TAMANO_MAXIMO = 10 * 1024 * 1024; // 10 MB
+
 export async function POST(request: Request) {
+  // Solo personal autorizado: sin esto cualquiera podía subir archivos al
+  // storage usando la clave de servicio.
+  const auth = await verificarRoles(request, ["superadmin", "admin", "vendedor"]);
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error || "No autorizado" }, { status: auth.status });
+  }
+
   try {
     const { url, sku } = await request.json();
 
     if (!url || !sku) {
       return NextResponse.json({ error: "Falta url o sku" }, { status: 400 });
+    }
+
+    let urlParseada: URL;
+    try {
+      urlParseada = new URL(String(url));
+    } catch {
+      return NextResponse.json({ error: "URL inválida" }, { status: 400 });
+    }
+    if (urlParseada.protocol !== "https:" && urlParseada.protocol !== "http:") {
+      return NextResponse.json({ error: "Solo se aceptan URLs http(s)" }, { status: 400 });
     }
 
     // Descargar imagen desde el servidor sin restricciones de CORS del navegador
@@ -26,7 +45,17 @@ export async function POST(request: Request) {
     }
 
     const contentType = response.headers.get("content-type") || "image/jpeg";
+    if (!contentType.startsWith("image/")) {
+      return NextResponse.json({ error: "La URL no apunta a una imagen" }, { status: 400 });
+    }
+    const largo = Number(response.headers.get("content-length") || 0);
+    if (largo > TAMANO_MAXIMO) {
+      return NextResponse.json({ error: "La imagen supera los 10 MB" }, { status: 400 });
+    }
     const arrayBuffer = await response.arrayBuffer();
+    if (arrayBuffer.byteLength > TAMANO_MAXIMO) {
+      return NextResponse.json({ error: "La imagen supera los 10 MB" }, { status: 400 });
+    }
     const buffer = Buffer.from(arrayBuffer);
 
     let extension = "jpg";
@@ -50,6 +79,7 @@ export async function POST(request: Request) {
       .upload(nombreArchivo, buffer, {
         contentType,
         upsert: true,
+        cacheControl: "31536000",
       });
 
     if (uploadError) {
